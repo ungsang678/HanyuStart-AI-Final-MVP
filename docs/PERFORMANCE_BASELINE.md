@@ -24,8 +24,10 @@ Vite reported a chunk-size warning and an ineffective dynamic import for `fireba
 
 ## Track B comparison
 
-- Removed source files: `PENDING_CLEANUP_BRANCH`
-- Source-size change: `PENDING_CLEANUP_BRANCH`
-- Build-size change: `PENDING_CLEANUP_BRANCH`
+- Removed source files: `9` orphan mock modules
+- `src` file count: `247` to `238` (`-9`)
+- `src` Git blob size: `1,100,232 bytes` to `1,070,625 bytes` (`-29,607 bytes`, `-2.69%`)
+- Build output: unchanged at `42` files and `63,933,175 bytes`
+- Build content: all paths, sizes, and SHA-256 hashes are identical to Track A
 
 Any runtime latency or throughput claim requires a separate representative workload and measurement plan.
