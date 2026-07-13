@@ -1,0 +1,63 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Builds
+dist/
+dist-ssr/
+
+# Environment and credentials
+.env
+.env.local
+.env.*.local
+.env.seed.local
+serviceAccount*.json
+*firebase-adminsdk*.json
+firebase-service-account*.json
+*.service-account.json
+functions/.runtimeconfig.json
+
+# Local Firebase project selection
+.firebaserc
+!.firebaserc.example
+
+# Firebase and Cloudflare state
+.firebase/
+.wrangler/
+
+# Logs
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Local tools and caches
+.kindsun-dev/
+.kindsun-project/
+.tmp-*/
+.phase3a-audit/
+.agents/
+.codex/
+
+# Test and browser artifacts
+playwright-report/
+test-results/
+blob-report/
+
+# Known temporary outputs
+hanyu-panda-test-output.json
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

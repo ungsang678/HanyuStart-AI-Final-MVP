@@ -1,0 +1,1251 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function currentUserPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function currentUserExists() {
+      return signedIn() && exists(currentUserPath());
+    }
+
+    function currentUserDoc() {
+      return get(currentUserPath());
+    }
+
+    function isActiveUser() {
+      return currentUserExists()
+        && currentUserDoc().data.status == 'active';
+    }
+
+    function isActiveAdmin() {
+      return currentUserExists()
+        && currentUserDoc().data.role == 'admin'
+        && currentUserDoc().data.status == 'active';
+    }
+
+    function isActiveLearnerSelf(uid) {
+      return currentUserExists()
+        && request.auth.uid == uid
+        && currentUserDoc().data.role == 'user'
+        && currentUserDoc().data.status == 'active';
+    }
+
+    function isActiveOwner(uid) {
+      return currentUserExists()
+        && request.auth.uid == uid
+        && currentUserDoc().data.status == 'active';
+    }
+
+    function isString(value) {
+      return value is string;
+    }
+
+    function isNullableString(value) {
+      return value == null || value is string;
+    }
+
+    function isNullableTimestamp(value) {
+      return value == null || value is timestamp;
+    }
+
+    function isPercent(value) {
+      return value is number && value >= 0 && value <= 100;
+    }
+
+    function isNonNegativeNumber(value) {
+      return value is number && value >= 0;
+    }
+
+    function isPublished() {
+      return resource.data.status == 'published';
+    }
+
+    function parentLessonPath(lessonId) {
+      return /databases/$(database)/documents/lessons/$(lessonId);
+    }
+
+    function parentLessonExists(lessonId) {
+      return exists(parentLessonPath(lessonId));
+    }
+
+    function parentLessonDoc(lessonId) {
+      return get(parentLessonPath(lessonId));
+    }
+
+    function canReadPublishedLesson(lessonId) {
+      return isActiveAdmin()
+        || (
+          isActiveUser()
+          && parentLessonExists(lessonId)
+          && parentLessonDoc(lessonId).data.status == 'published'
+        );
+    }
+
+    function isValidAvatarFallbackPath(value) {
+      return isString(value) && value.size() <= 300;
+    }
+
+    function isValidAvatarAlt(value) {
+      return isString(value) && value.size() <= 240;
+    }
+
+    function isValidNoneAvatarSource(source) {
+      return source is map
+        && source.keys().hasOnly([
+          'type',
+          'fallbackPath',
+          'alt'
+        ])
+        && source.keys().hasAll([
+          'type',
+          'fallbackPath',
+          'alt'
+        ])
+        && source.type == 'none'
+        && isValidAvatarFallbackPath(source.fallbackPath)
+        && isValidAvatarAlt(source.alt);
+    }
+
+    function isValidOwnedAvatarSource(uid, source) {
+      return source is map
+        && source.keys().hasOnly([
+          'type',
+          'ownerUid',
+          'avatarId',
+          'variant',
+          'fallbackPath',
+          'alt'
+        ])
+        && source.keys().hasAll([
+          'type',
+          'ownerUid',
+          'avatarId',
+          'variant',
+          'fallbackPath',
+          'alt'
+        ])
+        && source.type == 'avatar'
+        && source.ownerUid == uid
+        && isString(source.avatarId)
+        && source.avatarId.size() > 0
+        && source.avatarId.size() <= 160
+        && source.variant in ['thumb', 'profile']
+        && isValidAvatarFallbackPath(source.fallbackPath)
+        && isValidAvatarAlt(source.alt);
+    }
+
+    function isValidUserAvatarSource(uid, source) {
+      return isValidNoneAvatarSource(source)
+        || isValidOwnedAvatarSource(uid, source);
+    }
+
+    function validCreatedUser(uid) {
+      return request.resource.data.keys().hasOnly([
+          'uid',
+          'fullName',
+          'email',
+          'role',
+          'status',
+          'avatarSource',
+          'emailVerified',
+          'learningGoal',
+          'preferredDailyStudyTime',
+          'pronunciationConfidence',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid',
+          'fullName',
+          'email',
+          'role',
+          'status',
+          'avatarSource',
+          'emailVerified',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role == 'user'
+        && request.resource.data.status == 'active'
+        && isValidUserAvatarSource(uid, request.resource.data.avatarSource);
+    }
+
+    function safeSelfProfileUpdate(uid) {
+      return resource.data.status == 'active'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName',
+          'avatarSource',
+          'learningGoal',
+          'preferredDailyStudyTime',
+          'pronunciationConfidence',
+          'emailVerified',
+          'updatedAt'
+        ])
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['emailVerified'])
+          || request.resource.data.emailVerified == request.auth.token.email_verified
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['avatarSource'])
+          || isValidUserAvatarSource(uid, request.resource.data.avatarSource)
+        );
+    }
+
+    function safeAdminUserUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'updatedAt'
+        ])
+        && request.resource.data.status in ['active', 'blocked'];
+    }
+
+    function isAiAction(value) {
+      return value in [
+        'explain_vocabulary',
+        'explain_pattern',
+        'create_short_dialogue',
+        'correct_simple_sentence',
+        'explain_quiz_answer',
+        'suggest_review_plan',
+        'general_learning_help'
+      ];
+    }
+
+    function isDateKey(value) {
+      return isString(value) && value.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isLimitedString(value, maxSize) {
+      return isString(value) && value.size() <= maxSize;
+    }
+
+    function isNullableLimitedString(value, maxSize) {
+      return value == null || isLimitedString(value, maxSize);
+    }
+
+    function isPandaMode(value) {
+      return value in ['lookup', 'practice'];
+    }
+
+    function isPandaIntent(value) {
+      return value in ['vocabulary', 'phrase', 'translation', 'grammar', 'review', 'practice', 'out_of_scope'];
+    }
+
+    function isPandaSource(value) {
+      return value in ['official_firestore', 'bundled_knowledge', 'pending_draft', 'cloudflare_workers_ai', 'safe_fallback', 'none'];
+    }
+
+    function isPandaStatus(value) {
+      return value in ['success', 'pending_review', 'fallback', 'rejected', 'timeout', 'rate_limited', 'offline', 'error'];
+    }
+
+    function isPandaValidationStatus(value) {
+      return value in ['valid', 'rejected', 'not_applicable', 'invalid_schema', 'invalid_hanzi', 'invalid_pinyin', 'meaning_mismatch', 'duplicate_examples', 'example_mismatch', 'low_confidence', 'requires_review'];
+    }
+
+    function isPandaEnvironment(value) {
+      return value in ['development', 'preview', 'production', 'legacy_unknown'];
+    }
+
+    function validAiUsageLimit(limit) {
+      return limit is number
+        && (
+          (currentUserDoc().data.role == 'admin' && limit >= 1 && limit <= 100)
+          || (currentUserDoc().data.role == 'user' && limit == 4)
+        );
+    }
+
+    function validAiDailyUsageDocument(uid, dailyUsageId) {
+      return request.resource.data.keys().hasOnly([
+          'uid',
+          'dateKey',
+          'engine',
+          'environment',
+          'usedCount',
+          'fallbackCount',
+          'externalAiCount',
+          'rejectedExternalAiCount',
+          'limit',
+          'resetAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid',
+          'dateKey',
+          'environment',
+          'usedCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.uid == uid
+        && isDateKey(request.resource.data.dateKey)
+        && isPandaEnvironment(request.resource.data.environment)
+        && dailyUsageId == request.resource.data.environment + '_' + request.resource.data.dateKey
+        && (
+          !request.resource.data.keys().hasAny(['engine'])
+          || request.resource.data.engine == 'hanyu_panda'
+        )
+        && request.resource.data.usedCount is number
+        && request.resource.data.usedCount >= 0
+        && (
+          !request.resource.data.keys().hasAny(['fallbackCount'])
+          || (
+            request.resource.data.fallbackCount is number
+            && request.resource.data.fallbackCount >= 0
+            && request.resource.data.fallbackCount <= request.resource.data.usedCount
+          )
+        )
+        && (
+          !request.resource.data.keys().hasAny(['externalAiCount'])
+          || (
+            request.resource.data.externalAiCount is number
+            && request.resource.data.externalAiCount >= 0
+            && request.resource.data.externalAiCount <= request.resource.data.usedCount
+          )
+        )
+        && (
+          !request.resource.data.keys().hasAny(['rejectedExternalAiCount'])
+          || (
+            request.resource.data.rejectedExternalAiCount is number
+            && request.resource.data.rejectedExternalAiCount >= 0
+            && request.resource.data.rejectedExternalAiCount <= request.resource.data.usedCount
+          )
+        )
+        && (
+          !request.resource.data.keys().hasAny(['limit'])
+          || validAiUsageLimit(request.resource.data.limit)
+        )
+        && (
+          !request.resource.data.keys().hasAny(['resetAt'])
+          || request.resource.data.resetAt is timestamp
+        )
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    function validAiDailyUsageCreate(uid, dailyUsageId) {
+      return validAiDailyUsageDocument(uid, dailyUsageId)
+        && request.resource.data.usedCount == 1
+        && (
+          !request.resource.data.keys().hasAny(['fallbackCount'])
+          || request.resource.data.fallbackCount in [0, 1]
+        )
+        && (
+          !request.resource.data.keys().hasAny(['externalAiCount'])
+          || request.resource.data.externalAiCount in [0, 1]
+        )
+        && (
+          !request.resource.data.keys().hasAny(['rejectedExternalAiCount'])
+          || request.resource.data.rejectedExternalAiCount in [0, 1]
+        )
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function existingFallbackCount() {
+      return resource.data.keys().hasAny(['fallbackCount'])
+        ? resource.data.fallbackCount
+        : 0;
+    }
+
+    function existingExternalAiCount() {
+      return resource.data.keys().hasAny(['externalAiCount'])
+        ? resource.data.externalAiCount
+        : 0;
+    }
+
+    function existingRejectedExternalAiCount() {
+      return resource.data.keys().hasAny(['rejectedExternalAiCount'])
+        ? resource.data.rejectedExternalAiCount
+        : 0;
+    }
+
+    function validAiDailyUsageUpdate(uid, dailyUsageId) {
+      return validAiDailyUsageDocument(uid, dailyUsageId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.dateKey == resource.data.dateKey
+        && (
+          !request.resource.data.keys().hasAny(['engine'])
+          || !resource.data.keys().hasAny(['engine'])
+          || request.resource.data.engine == resource.data.engine
+        )
+        && (
+          !request.resource.data.keys().hasAny(['environment'])
+          || !resource.data.keys().hasAny(['environment'])
+          || request.resource.data.environment == resource.data.environment
+        )
+        && (
+          !request.resource.data.keys().hasAny(['limit'])
+          || (
+            resource.data.keys().hasAny(['limit'])
+            && request.resource.data.limit == resource.data.limit
+          )
+          || (!resource.data.keys().hasAny(['limit']) && validAiUsageLimit(request.resource.data.limit))
+        )
+        && (
+          !request.resource.data.keys().hasAny(['resetAt'])
+          || (
+            resource.data.keys().hasAny(['resetAt'])
+            && request.resource.data.resetAt == resource.data.resetAt
+          )
+          || (!resource.data.keys().hasAny(['resetAt']) && request.resource.data.resetAt is timestamp)
+        )
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.usedCount >= resource.data.usedCount
+        && request.resource.data.usedCount <= resource.data.usedCount + 1
+        && (
+          !request.resource.data.keys().hasAny(['fallbackCount'])
+          || request.resource.data.fallbackCount >= existingFallbackCount()
+        )
+        && (
+          !request.resource.data.keys().hasAny(['fallbackCount'])
+          || request.resource.data.fallbackCount <= existingFallbackCount() + 1
+        )
+        && (
+          !request.resource.data.keys().hasAny(['externalAiCount'])
+          || request.resource.data.externalAiCount >= existingExternalAiCount()
+        )
+        && (
+          !request.resource.data.keys().hasAny(['externalAiCount'])
+          || request.resource.data.externalAiCount <= existingExternalAiCount() + 1
+        )
+        && (
+          !request.resource.data.keys().hasAny(['rejectedExternalAiCount'])
+          || request.resource.data.rejectedExternalAiCount >= existingRejectedExternalAiCount()
+        )
+        && (
+          !request.resource.data.keys().hasAny(['rejectedExternalAiCount'])
+          || request.resource.data.rejectedExternalAiCount <= existingRejectedExternalAiCount() + 1
+        );
+    }
+    function validAiUsageLogCreate(uid, logId) {
+      return request.resource.data.keys().hasOnly([
+          'id',
+          'requestId',
+          'uid',
+          'engine',
+          'engineVersion',
+          'environment',
+          'mode',
+          'intent',
+          'status',
+          'source',
+          'externalAiUsed',
+          'provider',
+          'model',
+          'validationStatus',
+          'draftId',
+          'knowledgeGapId',
+          'latencyMs',
+          'errorCode',
+          'dateKey',
+          'createdAt',
+          'action',
+          'messagePreview',
+          'responsePreview',
+          'legacyStatus',
+          'pandaStatus',
+          'fallbackUsed',
+          'gapLogged',
+          'geminiUsed',
+          'aiProvider'
+        ])
+        && request.resource.data.keys().hasAll([
+          'id',
+          'requestId',
+          'uid',
+          'engine',
+          'engineVersion',
+          'environment',
+          'mode',
+          'intent',
+          'status',
+          'source',
+          'externalAiUsed',
+          'provider',
+          'model',
+          'validationStatus',
+          'draftId',
+          'knowledgeGapId',
+          'latencyMs',
+          'errorCode',
+          'dateKey',
+          'createdAt',
+          'action',
+          'messagePreview',
+          'responsePreview'
+        ])
+        && request.resource.data.id == logId
+        && request.resource.data.uid == uid
+        && isLimitedString(request.resource.data.requestId, 120)
+        && request.resource.data.engine == 'hanyu_panda'
+        && isLimitedString(request.resource.data.engineVersion, 80)
+        && isPandaEnvironment(request.resource.data.environment)
+        && isPandaMode(request.resource.data.mode)
+        && isPandaIntent(request.resource.data.intent)
+        && isPandaStatus(request.resource.data.status)
+        && isPandaSource(request.resource.data.source)
+        && request.resource.data.externalAiUsed is bool
+        && (
+          (request.resource.data.externalAiUsed == false
+            && request.resource.data.provider == null
+            && request.resource.data.model == null)
+          || (request.resource.data.externalAiUsed == true
+            && request.resource.data.provider == 'cloudflare_workers_ai'
+            && isNullableLimitedString(request.resource.data.model, 160))
+        )
+        && isPandaValidationStatus(request.resource.data.validationStatus)
+        && isNullableLimitedString(request.resource.data.draftId, 140)
+        && isNullableLimitedString(request.resource.data.knowledgeGapId, 140)
+        && request.resource.data.latencyMs is number
+        && request.resource.data.latencyMs >= 0
+        && isNullableLimitedString(request.resource.data.errorCode, 120)
+        && isDateKey(request.resource.data.dateKey)
+        && request.resource.data.createdAt == request.time
+        && isAiAction(request.resource.data.action)
+        && isLimitedString(request.resource.data.messagePreview, 240)
+        && isLimitedString(request.resource.data.responsePreview, 500)
+        && (
+          !request.resource.data.keys().hasAny(['legacyStatus'])
+          || request.resource.data.legacyStatus in ['success', 'error']
+        )
+        && (
+          !request.resource.data.keys().hasAny(['pandaStatus'])
+          || isPandaStatus(request.resource.data.pandaStatus)
+        )
+        && (
+          !request.resource.data.keys().hasAny(['fallbackUsed'])
+          || request.resource.data.fallbackUsed is bool
+        )
+        && (
+          !request.resource.data.keys().hasAny(['gapLogged'])
+          || request.resource.data.gapLogged is bool
+        )
+        && (
+          !request.resource.data.keys().hasAny(['geminiUsed'])
+          || request.resource.data.geminiUsed is bool
+        )
+        && (
+          !request.resource.data.keys().hasAny(['aiProvider'])
+          || request.resource.data.aiProvider == request.resource.data.provider
+          || request.resource.data.aiProvider == null
+        );
+    }
+    /**
+    * ==================================
+    * HANYU PANDA AI - VOCABULARY DRAFTS
+    * ==================================
+    *
+    * KHẮC PHỤC:
+    *
+    * File rules gốc chưa khai báo quyền truy cập cho root collection:
+    *
+    *   /aiVocabularyDrafts/{draftId}
+    *
+    * Vì vậy, các hàm sau có thể gặp lỗi "permission denied":
+    *
+    * - findDraftByNormalizedQuery()
+    * - createVocabularyDraft()
+    * - listPendingDrafts()
+    * - approveDraft()
+    * - rejectDraft()
+    */
+
+    function isDraftReviewStatus(value) {
+      return value in ['pending', 'requires_review', 'approved', 'rejected'];
+    }
+
+    function isDraftConfidence(value) {
+      return value in ['high', 'medium', 'low'];
+    }
+
+    function isDraftWordType(value) {
+      return value in ['noun', 'verb', 'adjective', 'adverb', 'phrase', 'other', 'word'];
+    }
+
+    function isAiVocabularyDraftProvider(value) {
+      return value == 'cloudflare_workers_ai';
+    }
+
+    function validAiVocabularyDraftCreate() {
+      return request.resource.data.keys().hasOnly([
+          'query',
+          'normalizedQuery',
+          'hanzi',
+          'pinyin',
+          'meaningVi',
+          'wordType',
+          'partOfSpeech',
+          'suggestedTopicId',
+          'suggestedLessonId',
+          'examples',
+          'confidence',
+          'reviewStatus',
+          'requestedBy',
+          'createdBy',
+          'aiProvider',
+          'aiModel',
+          'validationStatus',
+          'validationErrors',
+          'createdAt',
+          'updatedAt',
+          'approvedBy',
+          'approvedAt',
+          'publishedLessonId',
+          'publishedVocabularyId'
+        ])
+        && request.resource.data.keys().hasAll([
+          'query',
+          'normalizedQuery',
+          'hanzi',
+          'pinyin',
+          'meaningVi',
+          'wordType',
+          'partOfSpeech',
+          'suggestedTopicId',
+          'suggestedLessonId',
+          'examples',
+          'confidence',
+          'reviewStatus',
+          'requestedBy',
+          'createdBy',
+          'aiProvider',
+          'aiModel',
+          'validationStatus',
+          'validationErrors',
+          'createdAt',
+          'updatedAt',
+          'approvedBy',
+          'approvedAt',
+          'publishedLessonId',
+          'publishedVocabularyId'
+        ])
+        && isLimitedString(request.resource.data.query, 240)
+        && isLimitedString(request.resource.data.normalizedQuery, 240)
+        && isLimitedString(request.resource.data.hanzi, 80)
+        && isLimitedString(request.resource.data.pinyin, 120)
+        && isLimitedString(request.resource.data.meaningVi, 240)
+        && isDraftWordType(request.resource.data.wordType)
+        && isDraftWordType(request.resource.data.partOfSpeech)
+        && isLimitedString(request.resource.data.suggestedTopicId, 80)
+        && isNullableLimitedString(request.resource.data.suggestedLessonId, 120)
+        && request.resource.data.examples is list
+        && request.resource.data.examples.size() <= 2
+        && isDraftConfidence(request.resource.data.confidence)
+        && request.resource.data.reviewStatus == 'pending'
+        && request.resource.data.requestedBy == request.auth.uid
+        && request.resource.data.createdBy == 'external_ai'
+        && isAiVocabularyDraftProvider(request.resource.data.aiProvider)
+        && isNullableLimitedString(request.resource.data.aiModel, 160)
+        && request.resource.data.validationStatus == 'valid'
+        && request.resource.data.validationErrors is list
+        && request.resource.data.validationErrors.size() == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.approvedBy == null
+        && request.resource.data.approvedAt == null
+        && request.resource.data.publishedLessonId == null
+        && request.resource.data.publishedVocabularyId == null;
+    }
+
+    function validAiVocabularyDraftAdminUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'hanzi',
+          'pinyin',
+          'meaningVi',
+          'wordType',
+          'partOfSpeech',
+          'suggestedTopicId',
+          'suggestedLessonId',
+          'examples',
+          'confidence',
+          'reviewStatus',
+          'approvedBy',
+          'approvedAt',
+          'rejectedBy',
+          'rejectedAt',
+          'rejectionReason',
+          'publishedVocabularyId',
+          'publishedLessonId',
+          'targetLessonId',
+          'validationStatus',
+          'updatedAt'
+        ])
+        && isLimitedString(request.resource.data.hanzi, 80)
+        && isLimitedString(request.resource.data.pinyin, 120)
+        && isLimitedString(request.resource.data.meaningVi, 240)
+        && isDraftWordType(request.resource.data.wordType)
+        && (!request.resource.data.keys().hasAny(['partOfSpeech']) || isDraftWordType(request.resource.data.partOfSpeech))
+        && isLimitedString(request.resource.data.suggestedTopicId, 80)
+        && isNullableLimitedString(request.resource.data.suggestedLessonId, 120)
+        && (!request.resource.data.keys().hasAny(['publishedVocabularyId']) || isNullableLimitedString(request.resource.data.publishedVocabularyId, 120))
+        && (!request.resource.data.keys().hasAny(['publishedLessonId']) || isNullableLimitedString(request.resource.data.publishedLessonId, 120))
+        && (!request.resource.data.keys().hasAny(['targetLessonId']) || isNullableLimitedString(request.resource.data.targetLessonId, 120))
+        && request.resource.data.examples is list
+        && request.resource.data.examples.size() <= 2
+        && isDraftConfidence(request.resource.data.confidence)
+        && isDraftReviewStatus(request.resource.data.reviewStatus)
+        && isPandaValidationStatus(request.resource.data.validationStatus)
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            resource.data.reviewStatus in ['pending', 'requires_review']
+            && request.resource.data.reviewStatus == resource.data.reviewStatus
+            && request.resource.data.approvedBy == resource.data.approvedBy
+            && request.resource.data.approvedAt == resource.data.approvedAt
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rejectedBy', 'rejectedAt', 'rejectionReason'])
+          )
+          || (
+            resource.data.reviewStatus in ['pending', 'requires_review']
+            && request.resource.data.reviewStatus == 'approved'
+            && request.resource.data.approvedBy == request.auth.uid
+            && request.resource.data.approvedAt == request.time
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rejectedBy', 'rejectedAt', 'rejectionReason'])
+          )
+          || (
+            resource.data.reviewStatus in ['pending', 'requires_review']
+            && request.resource.data.reviewStatus == 'rejected'
+            && request.resource.data.approvedBy == resource.data.approvedBy
+            && request.resource.data.approvedAt == resource.data.approvedAt
+            && request.resource.data.rejectedBy == request.auth.uid
+            && request.resource.data.rejectedAt == request.time
+            && isLimitedString(request.resource.data.rejectionReason, 160)
+          )
+        );
+    }
+    function validKnowledgeGapCreate(gapId) {
+      return request.resource.data.keys().hasOnly([
+          'id',
+          'normalizedKey',
+          'originalQuerySample',
+          'intent',
+          'status',
+          'occurrenceCount',
+          'extractedTerms',
+          'topic',
+          'reason',
+          'uid',
+          'sourceEnvironment',
+          'firstSeenAt',
+          'lastSeenAt',
+          'createdAt',
+          'updatedAt',
+          'resolvedAt',
+          'resolvedBy',
+          'officialVocabularyId'
+        ])
+        && request.resource.data.keys().hasAll([
+          'id',
+          'normalizedKey',
+          'originalQuerySample',
+          'intent',
+          'status',
+          'occurrenceCount',
+          'uid',
+          'sourceEnvironment',
+          'firstSeenAt',
+          'lastSeenAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.id == gapId
+        && request.resource.data.uid == request.auth.uid
+        && isLimitedString(request.resource.data.normalizedKey, 140)
+        && isLimitedString(request.resource.data.originalQuerySample, 160)
+        && isPandaIntent(request.resource.data.intent)
+        && request.resource.data.status == 'open'
+        && request.resource.data.occurrenceCount == 1
+        && request.resource.data.extractedTerms is list
+        && request.resource.data.extractedTerms.size() <= 5
+        && isNullableLimitedString(request.resource.data.topic, 80)
+        && isNullableLimitedString(request.resource.data.reason, 160)
+        && isPandaEnvironment(request.resource.data.sourceEnvironment)
+        && request.resource.data.firstSeenAt == request.time
+        && request.resource.data.lastSeenAt == request.time
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.resolvedAt == null
+        && request.resource.data.resolvedBy == null
+        && request.resource.data.officialVocabularyId == null;
+    }
+
+    function validKnowledgeGapOwnerUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'occurrenceCount',
+          'lastSeenAt',
+          'updatedAt',
+          'originalQuerySample',
+          'sourceEnvironment'
+        ])
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.normalizedKey == resource.data.normalizedKey
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.occurrenceCount is number
+        && request.resource.data.occurrenceCount >= resource.data.occurrenceCount
+        && request.resource.data.occurrenceCount <= resource.data.occurrenceCount + 1
+        && request.resource.data.lastSeenAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && isLimitedString(request.resource.data.originalQuerySample, 160)
+        && isPandaEnvironment(request.resource.data.sourceEnvironment);
+    }
+
+    function validKnowledgeGapAdminUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'resolvedAt',
+          'resolvedBy',
+          'officialVocabularyId',
+          'updatedAt'
+        ])
+        && request.resource.data.status in ['open', 'resolved', 'ignored']
+        && request.resource.data.resolvedBy == request.auth.uid
+        && isNullableLimitedString(request.resource.data.officialVocabularyId, 140)
+        && request.resource.data.updatedAt == request.time
+        && (
+          request.resource.data.status == 'open'
+          || request.resource.data.resolvedAt == request.time
+        );
+    }
+    match /users/{uid} {
+      allow create: if isSelf(uid) && validCreatedUser(uid);
+      allow get: if isSelf(uid) || isActiveAdmin();
+      allow list: if isActiveAdmin();
+      allow update: if (isSelf(uid) && safeSelfProfileUpdate(uid))
+        || (isActiveAdmin() && safeAdminUserUpdate());
+      allow delete: if false;
+    }
+
+    function validProgressDocument(uid, lessonId) {
+      return request.resource.data.keys().hasOnly([
+          'uid',
+          'lessonId',
+          'lessonTitle',
+          'topicId',
+          'status',
+          'progressPercent',
+          'practiceAnsweredCount',
+          'practiceCorrectCount',
+          'quizAttemptCount',
+          'bestScore',
+          'lastScore',
+          'lastQuizAttemptId',
+          'lastPracticeQuestionId',
+          'lastPracticedAt',
+          'lastQuizCompletedAt',
+          'lastStudiedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid',
+          'lessonId',
+          'lessonTitle',
+          'topicId',
+          'status',
+          'progressPercent',
+          'practiceAnsweredCount',
+          'practiceCorrectCount',
+          'quizAttemptCount',
+          'bestScore',
+          'lastScore',
+          'lastQuizAttemptId',
+          'lastPracticeQuestionId',
+          'lastPracticedAt',
+          'lastQuizCompletedAt',
+          'lastStudiedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.lessonId == lessonId
+        && isString(request.resource.data.lessonTitle)
+        && isString(request.resource.data.topicId)
+        && request.resource.data.status in ['in_progress', 'completed']
+        && isPercent(request.resource.data.progressPercent)
+        && isNonNegativeNumber(request.resource.data.practiceAnsweredCount)
+        && isNonNegativeNumber(request.resource.data.practiceCorrectCount)
+        && isNonNegativeNumber(request.resource.data.quizAttemptCount)
+        && isPercent(request.resource.data.bestScore)
+        && (
+          request.resource.data.lastScore == null
+          || isPercent(request.resource.data.lastScore)
+        )
+        && isNullableString(request.resource.data.lastQuizAttemptId)
+        && isNullableString(request.resource.data.lastPracticeQuestionId)
+        && isNullableTimestamp(request.resource.data.lastPracticedAt)
+        && isNullableTimestamp(request.resource.data.lastQuizCompletedAt)
+        && request.resource.data.lastStudiedAt is timestamp
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    function validProgressCreate(uid, lessonId) {
+      return validProgressDocument(uid, lessonId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastStudiedAt == request.time
+        && (
+          request.resource.data.lastPracticedAt == null
+          || request.resource.data.lastPracticedAt == request.time
+        )
+        && (
+          request.resource.data.lastQuizCompletedAt == null
+          || request.resource.data.lastQuizCompletedAt == request.time
+        );
+    }
+
+    function validProgressUpdate(uid, lessonId) {
+      return validProgressDocument(uid, lessonId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.lessonId == resource.data.lessonId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.bestScore >= resource.data.bestScore
+        && request.resource.data.progressPercent >= resource.data.progressPercent
+        && request.resource.data.quizAttemptCount >= resource.data.quizAttemptCount
+        && request.resource.data.practiceAnsweredCount >= resource.data.practiceAnsweredCount
+        && request.resource.data.practiceCorrectCount >= resource.data.practiceCorrectCount;
+    }
+
+    function validQuizAttemptCreate(uid, attemptId) {
+      return request.resource.data.keys().hasOnly([
+          'id',
+          'uid',
+          'quizId',
+          'lessonId',
+          'lessonTitle',
+          'topicId',
+          'score',
+          'correctCount',
+          'incorrectCount',
+          'totalQuestions',
+          'answers',
+          'createdAt',
+          'completedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'id',
+          'uid',
+          'quizId',
+          'lessonId',
+          'lessonTitle',
+          'topicId',
+          'score',
+          'correctCount',
+          'incorrectCount',
+          'totalQuestions',
+          'answers',
+          'createdAt',
+          'completedAt'
+        ])
+        && request.resource.data.id == attemptId
+        && request.resource.data.uid == uid
+        && isString(request.resource.data.quizId)
+        && isString(request.resource.data.lessonId)
+        && isString(request.resource.data.lessonTitle)
+        && isString(request.resource.data.topicId)
+        && isPercent(request.resource.data.score)
+        && isNonNegativeNumber(request.resource.data.correctCount)
+        && isNonNegativeNumber(request.resource.data.incorrectCount)
+        && isNonNegativeNumber(request.resource.data.totalQuestions)
+        && request.resource.data.totalQuestions > 0
+        && request.resource.data.totalQuestions <= 100
+        && request.resource.data.correctCount + request.resource.data.incorrectCount == request.resource.data.totalQuestions
+        && request.resource.data.answers is list
+        && request.resource.data.answers.size() == request.resource.data.totalQuestions
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.completedAt == request.time;
+    }
+
+    function practiceAttemptPath(uid, attemptId) {
+      return /databases/$(database)/documents/users/$(uid)/practiceAttempts/$(attemptId);
+    }
+
+    function practiceQuestionPath(lessonId, questionId) {
+      return /databases/$(database)/documents/lessons/$(lessonId)/practiceQuestions/$(questionId);
+    }
+
+    function validPracticeAttemptCreate(uid, attemptId) {
+      return request.resource.data.keys().hasOnly([
+          'id', 'uid', 'lessonId', 'questionId', 'questionType', 'isCorrect', 'selectedAnswer', 'sessionId', 'attemptNumber', 'responseTimeMs', 'sourceVersion', 'createdAt', 'attemptedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'id', 'uid', 'lessonId', 'questionId', 'questionType', 'isCorrect', 'selectedAnswer', 'sessionId', 'attemptNumber', 'responseTimeMs', 'sourceVersion', 'createdAt', 'attemptedAt'
+        ])
+        && request.resource.data.id == attemptId
+        && request.resource.data.uid == uid
+        && isString(request.resource.data.lessonId)
+        && isString(request.resource.data.questionId)
+        && isString(request.resource.data.questionType)
+        && parentLessonExists(request.resource.data.lessonId)
+        && parentLessonDoc(request.resource.data.lessonId).data.status == 'published'
+        && exists(practiceQuestionPath(request.resource.data.lessonId, request.resource.data.questionId))
+        && get(practiceQuestionPath(request.resource.data.lessonId, request.resource.data.questionId)).data.type == request.resource.data.questionType
+        && request.resource.data.isCorrect is bool
+        && isNullableString(request.resource.data.selectedAnswer)
+        && isNullableString(request.resource.data.sessionId)
+        && isNonNegativeNumber(request.resource.data.attemptNumber)
+        && isNonNegativeNumber(request.resource.data.responseTimeMs)
+        && request.resource.data.responseTimeMs <= 600000
+        && request.resource.data.sourceVersion == 'phase2c'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.attemptedAt == request.time;
+    }
+
+    function validPracticeMasteryDocument(uid) {
+      return request.resource.data.keys().hasOnly([
+          'uid', 'lessonId', 'questionId', 'questionType', 'totalAttempts', 'correctAttempts', 'incorrectAttempts', 'consecutiveCorrect', 'masteryStatus', 'nextReviewAt', 'lastCorrectAt', 'lastIncorrectAt', 'lastAttemptId', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid', 'lessonId', 'questionId', 'questionType', 'totalAttempts', 'correctAttempts', 'incorrectAttempts', 'consecutiveCorrect', 'masteryStatus', 'nextReviewAt', 'lastCorrectAt', 'lastIncorrectAt', 'lastAttemptId', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.uid == uid
+        && isString(request.resource.data.lessonId)
+        && isString(request.resource.data.questionId)
+        && isString(request.resource.data.questionType)
+        && isNonNegativeNumber(request.resource.data.totalAttempts)
+        && isNonNegativeNumber(request.resource.data.correctAttempts)
+        && isNonNegativeNumber(request.resource.data.incorrectAttempts)
+        && request.resource.data.totalAttempts == request.resource.data.correctAttempts + request.resource.data.incorrectAttempts
+        && isNonNegativeNumber(request.resource.data.consecutiveCorrect)
+        && request.resource.data.consecutiveCorrect <= request.resource.data.totalAttempts
+        && request.resource.data.masteryStatus in ['unseen', 'learning', 'weak', 'review_due', 'mastered']
+        && isNullableTimestamp(request.resource.data.nextReviewAt)
+        && isNullableTimestamp(request.resource.data.lastCorrectAt)
+        && isNullableTimestamp(request.resource.data.lastIncorrectAt)
+        && isString(request.resource.data.lastAttemptId)
+        && existsAfter(practiceAttemptPath(uid, request.resource.data.lastAttemptId))
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validPracticeMasteryCreate(uid) {
+      return validPracticeMasteryDocument(uid)
+        && request.resource.data.totalAttempts == 1
+        && request.resource.data.createdAt == request.time;
+    }
+
+    function validPracticeMasteryUpdate(uid) {
+      return validPracticeMasteryDocument(uid)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.totalAttempts == resource.data.totalAttempts + 1
+        && request.resource.data.correctAttempts >= resource.data.correctAttempts
+        && request.resource.data.incorrectAttempts >= resource.data.incorrectAttempts;
+    }
+
+    match /users/{uid}/progress/{lessonId} {
+      allow get, list: if isActiveLearnerSelf(uid) || isActiveAdmin();
+      allow create: if isActiveLearnerSelf(uid) && validProgressCreate(uid, lessonId);
+      allow update: if isActiveLearnerSelf(uid) && validProgressUpdate(uid, lessonId);
+      allow delete: if false;
+    }
+
+    match /users/{uid}/quizAttempts/{attemptId} {
+      allow get, list: if isActiveLearnerSelf(uid) || isActiveAdmin();
+      allow create: if isActiveLearnerSelf(uid) && validQuizAttemptCreate(uid, attemptId);
+      allow update, delete: if false;
+    }
+
+    match /users/{uid}/practiceAttempts/{attemptId} {
+      allow get, list: if isActiveLearnerSelf(uid) || isActiveAdmin();
+      allow create: if isActiveLearnerSelf(uid) && validPracticeAttemptCreate(uid, attemptId);
+      allow update, delete: if false;
+    }
+
+    match /users/{uid}/practiceMastery/{masteryId} {
+      allow get, list: if isActiveLearnerSelf(uid) || isActiveAdmin();
+      allow create: if isActiveLearnerSelf(uid) && validPracticeMasteryCreate(uid);
+      allow update: if isActiveLearnerSelf(uid) && validPracticeMasteryUpdate(uid);
+      allow delete: if false;
+    }
+
+    match /users/{uid}/aiDailyUsage/{dailyUsageId} {
+      allow get, list: if isActiveOwner(uid) || isActiveAdmin();
+      allow create: if isActiveOwner(uid) && validAiDailyUsageCreate(uid, dailyUsageId);
+      allow update: if isActiveOwner(uid) && validAiDailyUsageUpdate(uid, dailyUsageId);
+      allow delete: if false;
+    }
+
+    match /users/{uid}/aiUsageLogs/{logId} {
+      allow get, list: if isActiveOwner(uid) || isActiveAdmin();
+      allow create: if isActiveOwner(uid) && validAiUsageLogCreate(uid, logId);
+      allow update, delete: if false;
+    }
+
+    function knowledgeGapPath(gapId) {
+      return /databases/$(database)/documents/knowledgeGaps/$(gapId);
+    }
+
+    function canReadKnowledgeGap(gapId) {
+      return isActiveAdmin()
+        || (!exists(knowledgeGapPath(gapId)) && isActiveUser())
+        || (exists(knowledgeGapPath(gapId)) && isActiveOwner(resource.data.uid));
+    }
+
+    match /knowledgeGaps/{gapId} {
+      allow get: if canReadKnowledgeGap(gapId);
+      allow list: if isActiveAdmin();
+      allow create: if isActiveUser() && validKnowledgeGapCreate(gapId);
+      allow update: if (isActiveOwner(resource.data.uid) && validKnowledgeGapOwnerUpdate())
+        || (isActiveAdmin() && validKnowledgeGapAdminUpdate());
+      allow delete: if false;
+    }
+    /**
+     * FIX:
+     * Root collection for External AI-generated vocabulary drafts.
+     *
+     * Used by:
+     * - findDraftByNormalizedQuery()
+     * - createVocabularyDraft()
+     * - listPendingDrafts()
+     * - approveDraft()
+     * - rejectDraft()
+     */
+    match /aiVocabularyDrafts/{draftId} {
+      /**
+       * Active users can read draft cache so repeated lookups do not call External AI again.
+       * Active admins can list/read for review.
+       *
+       * Note:
+       * This is intentionally simple for current production scope.
+       * Draft content is learning vocabulary, not sensitive private data.
+       */
+      allow get, list: if isActiveUser();
+
+      /**
+       * Active learner can create only pending External AI drafts with strict schema.
+       */
+      allow create: if isActiveUser() && validAiVocabularyDraftCreate();
+
+      /**
+       * Active admin can approve/reject/edit draft fields.
+       */
+      allow update: if isActiveAdmin() && validAiVocabularyDraftAdminUpdate();
+
+      /**
+       * Do not delete client-side. Keep audit trail.
+       */
+      allow delete: if false;
+    }
+
+    match /topics/{topicId} {
+      allow get, list: if isActiveAdmin() || (isActiveUser() && isPublished());
+      allow create, update: if isActiveAdmin();
+      allow delete: if false;
+    }
+
+    match /lessons/{lessonId} {
+      allow get, list: if isActiveAdmin() || (isActiveUser() && isPublished());
+      allow create, update: if isActiveAdmin();
+      allow delete: if false;
+
+      match /vocabularies/{vocabId} {
+        allow get, list: if canReadPublishedLesson(lessonId);
+        allow create, update, delete: if isActiveAdmin();
+      }
+
+      match /sentencePatterns/{patternId} {
+        allow get, list: if canReadPublishedLesson(lessonId);
+        allow create, update, delete: if isActiveAdmin();
+      }
+
+      match /dialogues/{dialogueId} {
+        allow get, list: if canReadPublishedLesson(lessonId);
+        allow create, update, delete: if isActiveAdmin();
+      }
+
+      match /practiceQuestions/{questionId} {
+        allow get, list: if canReadPublishedLesson(lessonId);
+        allow create, update, delete: if isActiveAdmin();
+      }
+    }
+
+    function notificationRecipientId(data) {
+      return data.recipientUserId == null ? data.userId : data.recipientUserId;
+    }
+
+    function isNotificationRecipient(data) {
+      return isActiveUser() && notificationRecipientId(data) == request.auth.uid;
+    }
+
+    function canCreateNotification() {
+      return isActiveAdmin()
+        || isNotificationRecipient(request.resource.data);
+    }
+
+    function canReadNotification() {
+      return isActiveAdmin()
+        || (isNotificationRecipient(resource.data) && resource.data.isDeleted != true);
+    }
+
+    function safeNotificationUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isRead',
+          'readAt',
+          'isDeleted',
+          'deletedAt'
+        ])
+        && request.resource.data.recipientUserId == resource.data.recipientUserId
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.title == resource.data.title
+        && request.resource.data.message == resource.data.message
+        && request.resource.data.type == resource.data.type
+        && request.resource.data.targetRoute == resource.data.targetRoute
+        && request.resource.data.roleScope == resource.data.roleScope;
+    }
+
+    match /notifications/{notificationId} {
+      allow get, list: if canReadNotification();
+      allow create: if canCreateNotification();
+      allow update: if canReadNotification() && safeNotificationUpdate();
+      allow delete: if false;
+    }
+
+    match /{path=**}/progress/{lessonId} {
+      allow get, list: if isActiveAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /{path=**}/quizAttempts/{attemptId} {
+      allow get, list: if isActiveAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /{path=**}/practiceAttempts/{attemptId} {
+      allow get, list: if isActiveAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /{path=**}/practiceMastery/{masteryId} {
+      allow get, list: if isActiveAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /{path=**}/aiDailyUsage/{dailyUsageId} {
+      allow get, list: if isActiveAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /{path=**}/aiUsageLogs/{logId} {
+      allow get, list: if isActiveAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
