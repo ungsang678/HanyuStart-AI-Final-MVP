@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url'
 
 import { ASSETS } from '../src/constants/assets.js'
+import { buildOfficialVocabularyLookupKeys } from '../src/services/ai/hanyu-panda/knowledge/firestore-knowledge-service.js'
 import { handleSeedScriptError, initializeFirebaseAdmin } from './firebase-admin-init.mjs'
 
 const staticImage = (path, alt) => ({
@@ -225,8 +226,9 @@ function addTimestamps(data, FieldValue) {
   }
 }
 
-function vocabularyFromTuple(lessonId, item, index, FieldValue) {
+function vocabularyFromTuple(lessonId, item, index, FieldValue, lessonStatus = 'published') {
   const [id, hanzi, pinyin, meaningVi, exampleHanzi, examplePinyin, exampleMeaningVi] = item
+  const lookup = buildOfficialVocabularyLookupKeys({ hanzi, pinyin, meaningVi })
   return addTimestamps({
     id,
     lessonId,
@@ -235,6 +237,15 @@ function vocabularyFromTuple(lessonId, item, index, FieldValue) {
     meaningVi,
     displayText: `${hanzi} [${pinyin}]`,
     wordType: 'word',
+    aliasesVi: lookup.viAccentedKeys,
+    aliasesNoTone: lookup.viNoToneKeys,
+    viAccentedKeys: lookup.viAccentedKeys,
+    viNoToneKeys: lookup.viNoToneKeys,
+    zhKeys: lookup.zhKeys,
+    pinyinKeys: lookup.pinyinKeys,
+    lookupKeys: lookup.lookupKeys,
+    normalizationVersion: 2,
+    lessonStatus,
     sortOrder: index + 1,
     examples: [{ hanzi: exampleHanzi, pinyin: examplePinyin, meaningVi: exampleMeaningVi }],
     imageSource: noneImage(`Từ vựng ${meaningVi}`),
@@ -315,7 +326,9 @@ export async function seedLearningData() {
 
   for (const lesson of lessons) {
     const lessonRef = db.collection('lessons').doc(lesson.id)
-    const vocabularies = lesson.vocabularies.map((item, index) => vocabularyFromTuple(lesson.id, item, index, FieldValue))
+    const vocabularies = lesson.vocabularies.map((item, index) => (
+      vocabularyFromTuple(lesson.id, item, index, FieldValue, lesson.status)
+    ))
     const sentencePatterns = lesson.sentencePatterns.map((item, index) => patternFromTuple(lesson.id, item, index, FieldValue))
     const dialogues = lesson.dialogues.map((item, index) => dialogueFromTuple(lesson.id, item, index, FieldValue))
     const practiceQuestions = lesson.practiceQuestions.map((item, index) => questionFromTuple(lesson.id, item, index, FieldValue))

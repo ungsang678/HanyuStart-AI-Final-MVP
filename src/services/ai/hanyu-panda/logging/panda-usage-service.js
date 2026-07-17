@@ -1,6 +1,5 @@
-﻿import {
+import {
   PANDA_ENGINE,
-  PANDA_ENGINE_VERSION,
   PANDA_INTENTS_CANONICAL,
   PANDA_SOURCES,
   PANDA_STATUSES,
@@ -10,11 +9,16 @@
   normalizePandaIntent,
   normalizePandaSource,
 } from '../panda-contract.js'
+import {
+  getPandaAnalyticsDateKey,
+} from '../panda-analytics-time.js'
 
 const SESSION_COUNTER_KEY = '__hanyu_panda_usage_counter__'
-const MAX_MESSAGE_PREVIEW = 160
-const MAX_ANSWER_PREVIEW = 240
+const MAX_OPERATION_LENGTH = 120
+const MAX_ERROR_CODE_LENGTH = 160
+const MAX_ERROR_MESSAGE_LENGTH = 500
 const REMOTE_USAGE_LOGGING_ENV_KEY = 'VITE_HANYU_PANDA_REMOTE_USAGE_LOGGING'
+const CONTROL_CHARACTER_RE = /[\u0000-\u001f\u007f]/g
 
 const COLLECTIONS = Object.freeze({
   USERS: 'users',
@@ -22,34 +26,9 @@ const COLLECTIONS = Object.freeze({
   AI_USAGE_LOGS: 'aiUsageLogs',
 })
 
-const LEGACY_AI_ACTIONS = Object.freeze({
-  EXPLAIN_VOCABULARY: 'explain_vocabulary',
-  EXPLAIN_PATTERN: 'explain_pattern',
-  CREATE_SHORT_DIALOGUE: 'create_short_dialogue',
-  SUGGEST_REVIEW_PLAN: 'suggest_review_plan',
-  GENERAL_LEARNING_HELP: 'general_learning_help',
-})
-
-const PANDA_INTENT_ACTION_MAP = Object.freeze({
-  vocabulary: LEGACY_AI_ACTIONS.EXPLAIN_VOCABULARY,
-  phrase: LEGACY_AI_ACTIONS.EXPLAIN_VOCABULARY,
-  translation: LEGACY_AI_ACTIONS.GENERAL_LEARNING_HELP,
-  grammar: LEGACY_AI_ACTIONS.EXPLAIN_PATTERN,
-  practice: LEGACY_AI_ACTIONS.CREATE_SHORT_DIALOGUE,
-  review: LEGACY_AI_ACTIONS.SUGGEST_REVIEW_PLAN,
-  out_of_scope: LEGACY_AI_ACTIONS.GENERAL_LEARNING_HELP,
-})
-
 function getSessionStore() {
   if (typeof globalThis === 'undefined') return null
   return globalThis.sessionStorage || null
-}
-
-function getDateKey(date = new Date()) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
 }
 
 function readEnvValue(key) {
@@ -63,29 +42,22 @@ function isRemoteUsageLoggingEnabled() {
   return !['0', 'false', 'no', 'off'].includes(value)
 }
 
-function clip(value = '', length = MAX_MESSAGE_PREVIEW) {
-  const text = String(value || '').trim()
-  return text.length > length ? `${text.slice(0, length)}…` : text
-}
+function normalizeNullableString(value, maxLength) {
+  const text = String(value ?? '')
+    .normalize('NFC')
+    .replace(CONTROL_CHARACTER_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
 
-function previewFromAnswer(answer) {
-  if (!answer) return ''
-  return clip([answer.intro, answer.answer, answer.title].filter(Boolean).join(' '), MAX_ANSWER_PREVIEW)
+  return text ? text.slice(0, maxLength) : null
 }
 
 function normalizeProvider({ externalAiUsed, provider, aiProvider }) {
   if (!externalAiUsed) return null
-  return provider === PANDA_SOURCES.CLOUDFLARE_WORKERS_AI || aiProvider === PANDA_SOURCES.CLOUDFLARE_WORKERS_AI
+
+  return [provider, aiProvider].includes(PANDA_SOURCES.CLOUDFLARE_WORKERS_AI)
     ? PANDA_SOURCES.CLOUDFLARE_WORKERS_AI
     : null
-}
-
-function normalizeLegacyAction(intent = PANDA_INTENTS_CANONICAL.OUT_OF_SCOPE) {
-  return PANDA_INTENT_ACTION_MAP[intent] || LEGACY_AI_ACTIONS.GENERAL_LEARNING_HELP
-}
-
-function normalizeLegacyStatus(status = PANDA_STATUSES.FALLBACK) {
-  return status === PANDA_STATUSES.SUCCESS || status === PANDA_STATUSES.PENDING_REVIEW ? 'success' : 'error'
 }
 
 function getFirestoreApi(adapter) {
@@ -96,23 +68,38 @@ function getUsageLogsCollection(adapter, uid) {
   const { collection } = getFirestoreApi(adapter)
   const usersCollection = adapter?.collections?.users || COLLECTIONS.USERS
   const logsCollection = adapter?.collections?.aiUsageLogs || COLLECTIONS.AI_USAGE_LOGS
+
   if (!adapter?.db || typeof collection !== 'function' || !uid) return null
   return collection(adapter.db, usersCollection, uid, logsCollection)
 }
 
 export function getPandaDailyUsageDocumentId(environment, dateKey) {
-  const normalizedEnvironment = ['development', 'preview', 'production', 'legacy_unknown'].includes(environment)
+  const normalizedEnvironment = [
+    'development',
+    'preview',
+    'production',
+    'legacy_unknown',
+  ].includes(environment)
     ? environment
     : 'legacy_unknown'
-  return normalizedEnvironment + '_' + String(dateKey || '').trim()
+
+  return `${normalizedEnvironment}_${String(dateKey || '').trim()}`
 }
 
 function getDailyUsageDoc(adapter, uid, dateKey, environment) {
   const { doc } = getFirestoreApi(adapter)
   const usersCollection = adapter?.collections?.users || COLLECTIONS.USERS
   const dailyUsageCollection = adapter?.collections?.aiDailyUsage || COLLECTIONS.AI_DAILY_USAGE
+
   if (!adapter?.db || typeof doc !== 'function' || !uid || !dateKey) return null
-  return doc(adapter.db, usersCollection, uid, dailyUsageCollection, getPandaDailyUsageDocumentId(environment, dateKey))
+
+  return doc(
+    adapter.db,
+    usersCollection,
+    uid,
+    dailyUsageCollection,
+    getPandaDailyUsageDocumentId(environment, dateKey),
+  )
 }
 
 function normalizeCounter(value) {
@@ -120,110 +107,233 @@ function normalizeCounter(value) {
   return Number.isFinite(numberValue) && numberValue >= 0 ? numberValue : 0
 }
 
-async function createRemoteUsageLog(adapter, payload) {
-  const { doc, setDoc, serverTimestamp } = getFirestoreApi(adapter)
-  const logsRef = getUsageLogsCollection(adapter, payload.uid)
-  if (!logsRef || typeof doc !== 'function' || typeof setDoc !== 'function') {
-    return { ok: true, skippedRemote: true, payload }
-  }
+function normalizeMilliseconds(value) {
+  const numberValue = Number(value)
+  return Number.isFinite(numberValue) && numberValue >= 0
+    ? Math.round(numberValue)
+    : 0
+}
 
-  const logRef = doc(logsRef)
-  const createdAt = typeof serverTimestamp === 'function' ? serverTimestamp() : new Date().toISOString()
-  const remotePayload = {
-    id: logRef.id,
+function normalizeReasonCodes(value) {
+  if (!Array.isArray(value)) return []
+
+  return [...new Set(
+    value
+      .map((item) => String(item || '').trim())
+      .filter(Boolean),
+  )].slice(0, 20)
+}
+
+function canonicalUsageStatus({
+  status,
+  validationStatus,
+  timeout,
+  rateLimited,
+  errorCode,
+}) {
+  const value = String(status || '').trim()
+  const validation = String(validationStatus || '').trim()
+  const code = String(errorCode || '').toLowerCase()
+
+  if (timeout || value === PANDA_STATUSES.TIMEOUT) return 'timeout'
+  if (rateLimited || value === PANDA_STATUSES.RATE_LIMITED) return 'rate_limited'
+  if (value === PANDA_STATUSES.CLARIFY) return 'clarify'
+  if (
+    value === PANDA_STATUSES.PENDING_REVIEW
+    || validation === PANDA_VALIDATION_STATUSES.REQUIRES_REVIEW
+  ) return 'requires_review'
+  if (
+    value === PANDA_STATUSES.REJECTED
+    || validation === PANDA_VALIDATION_STATUSES.REJECTED
+  ) return 'rejected'
+  if (value === PANDA_STATUSES.OFFLINE || value === PANDA_STATUSES.FALLBACK) return 'offline'
+  if (/unauth|auth_required/.test(code)) return 'unauthorized'
+  if (/forbidden|permission/.test(code)) return 'forbidden'
+  if (/config|missing_.*key/.test(code)) return 'configuration_error'
+  if (value === PANDA_STATUSES.ERROR) return 'offline'
+  return 'success'
+}
+
+function canonicalUsageSource({ source, status, externalAiUsed }) {
+  if (status === 'clarify') return 'clarification'
+  if (status === 'requires_review') return PANDA_SOURCES.CLOUDFLARE_WORKERS_AI
+  if ([
+    'rejected',
+    'timeout',
+    'rate_limited',
+    'offline',
+    'unauthorized',
+    'forbidden',
+    'configuration_error',
+  ].includes(status)) return PANDA_SOURCES.SAFE_FALLBACK
+  if (status === 'success' && externalAiUsed) return PANDA_SOURCES.CLOUDFLARE_WORKERS_AI
+  if (source === PANDA_SOURCES.OFFICIAL_FIRESTORE) return 'firestore_official'
+  return source
+}
+
+function buildRemoteUsageLogPayload(payload, timestamp) {
+  return {
     requestId: payload.requestId,
     uid: payload.uid,
-    engine: payload.engine,
-    engineVersion: payload.engineVersion,
+    product: 'hanyu_panda',
+    // FIX P0: engine identifies the Hanyu Panda product, not the provider.
+    engine: PANDA_ENGINE,
     environment: payload.environment,
-    mode: payload.mode,
+    route: payload.route,
     intent: payload.intent,
-    status: payload.status,
+    direction: payload.direction,
+    queryHash: payload.queryHash,
+    canonicalKey: payload.canonicalKey,
     source: payload.source,
+    status: payload.status,
+    validationStatus: payload.validationStatus,
+    verificationLevel: payload.verificationLevel,
+    attempted: payload.attempted,
+    successful: payload.successful,
+    rejected: payload.rejected,
+    failed: payload.failed,
     externalAiUsed: payload.externalAiUsed,
     provider: payload.provider,
     model: payload.model,
-    validationStatus: payload.validationStatus,
+    modelAttempted: payload.modelAttempted,
+    attemptCount: payload.attemptCount,
+    retryUsed: payload.retryUsed,
+    cacheHit: payload.cacheHit,
+    cacheLayer: payload.cacheLayer,
+    timeout: payload.timeout,
+    rateLimited: payload.rateLimited,
+    reasonCodes: payload.reasonCodes,
+    warnings: payload.warnings,
+    totalMs: payload.totalMs,
+    modelMs: payload.modelMs,
+    validationMs: payload.validationMs,
     draftId: payload.draftId,
+    draftCreated: payload.draftCreated,
+    draftPersistenceAttempted: payload.draftPersistenceAttempted,
+    draftPersistenceFailed: payload.draftPersistenceFailed,
+    draftPersistenceSkipped: payload.draftPersistenceSkipped,
+    draftPersistenceSkippedReason: payload.draftPersistenceSkippedReason,
+    draftPersistenceOperation: payload.draftPersistenceOperation,
+    draftPersistenceErrorCode: payload.draftPersistenceErrorCode,
+    draftPersistenceErrorMessage: payload.draftPersistenceErrorMessage,
     knowledgeGapId: payload.knowledgeGapId,
-    latencyMs: payload.latencyMs,
-    errorCode: payload.errorCode,
-    dateKey: payload.dateKey,
-    createdAt,
-
-    action: normalizeLegacyAction(payload.intent),
-    messagePreview: clip(payload.messagePreview, 240),
-    responsePreview: clip(payload.answerPreview, 500),
-    legacyStatus: normalizeLegacyStatus(payload.status),
-    pandaStatus: payload.status,
-    fallbackUsed: payload.fallbackUsed,
-    gapLogged: payload.gapLogged,
-    geminiUsed: payload.geminiUsed,
-    aiProvider: payload.provider,
+    createdAt: timestamp,
+    updatedAt: timestamp,
   }
-
-  await setDoc(logRef, remotePayload)
-  return { ok: true, skippedRemote: false, payload: { ...remotePayload, createdAt: payload.createdAt } }
 }
 
-async function updateRemoteDailyUsage(adapter, payload) {
-  const { runTransaction, serverTimestamp } = getFirestoreApi(adapter)
-  const dailyUsageRef = getDailyUsageDoc(adapter, payload.uid, payload.dateKey, payload.environment)
-  if (!dailyUsageRef || typeof runTransaction !== 'function' || typeof serverTimestamp !== 'function') {
+function getDraftDiagnosticUpdate(payload, timestamp) {
+  return {
+    draftId: payload.draftId,
+    draftCreated: payload.draftCreated,
+    draftPersistenceAttempted: payload.draftPersistenceAttempted,
+    draftPersistenceFailed: payload.draftPersistenceFailed,
+    draftPersistenceSkipped: payload.draftPersistenceSkipped,
+    draftPersistenceSkippedReason: payload.draftPersistenceSkippedReason,
+    draftPersistenceOperation: payload.draftPersistenceOperation,
+    draftPersistenceErrorCode: payload.draftPersistenceErrorCode,
+    draftPersistenceErrorMessage: payload.draftPersistenceErrorMessage,
+    updatedAt: timestamp,
+  }
+}
+
+function getDailyCounterIncrements(payload) {
+  return {
+    // usedCount remains a quota/submit counter, not the dashboard success KPI.
+    usedCount: 1,
+    fallbackCount: payload.source === PANDA_SOURCES.SAFE_FALLBACK ? 1 : 0,
+    externalAiCount: payload.externalAiUsed ? 1 : 0,
+    rejectedExternalAiCount: payload.externalAiUsed && payload.rejected ? 1 : 0,
+  }
+}
+
+/**
+ * FIX P0 - telemetry atomicity/idempotency:
+ * - Usage log and daily quota are committed in one transaction.
+ * - requestId is the idempotency key.
+ * - A later persistence diagnostic update does not increment quota again.
+ */
+async function createRemoteUsageRecords(adapter, payload) {
+  const { doc, runTransaction, serverTimestamp } = getFirestoreApi(adapter)
+  const logsRef = getUsageLogsCollection(adapter, payload.uid)
+  const dailyUsageRef = getDailyUsageDoc(
+    adapter,
+    payload.uid,
+    payload.dateKey,
+    payload.environment,
+  )
+
+  if (
+    !logsRef
+    || !dailyUsageRef
+    || typeof doc !== 'function'
+    || typeof runTransaction !== 'function'
+    || typeof serverTimestamp !== 'function'
+  ) {
     return { ok: true, skippedRemote: true, payload }
   }
 
-  const fallbackIncrement = payload.status === PANDA_STATUSES.FALLBACK || payload.status === PANDA_STATUSES.REJECTED ? 1 : 0
-  const externalAiIncrement = payload.externalAiUsed ? 1 : 0
-  const rejectedExternalIncrement = payload.externalAiUsed && payload.status === PANDA_STATUSES.REJECTED ? 1 : 0
+  const logRef = doc(logsRef, payload.requestId)
+  let created = false
 
   await runTransaction(adapter.db, async (transaction) => {
-    const snapshot = await transaction.get(dailyUsageRef)
-    const updatedAt = serverTimestamp()
-    if (snapshot.exists()) {
-      const data = snapshot.data()
+    const logSnapshot = await transaction.get(logRef)
+    const timestamp = serverTimestamp()
+
+    if (logSnapshot.exists()) {
+      transaction.update(
+        logRef,
+        getDraftDiagnosticUpdate(payload, timestamp),
+      )
+      return
+    }
+
+    const dailyUsageSnapshot = await transaction.get(dailyUsageRef)
+    const increments = getDailyCounterIncrements(payload)
+
+    transaction.set(
+      logRef,
+      buildRemoteUsageLogPayload(payload, timestamp),
+    )
+
+    if (dailyUsageSnapshot.exists()) {
+      const data = dailyUsageSnapshot.data()
       transaction.update(dailyUsageRef, {
         uid: payload.uid,
         dateKey: payload.dateKey,
         environment: payload.environment,
-        engine: payload.engine,
-        usedCount: normalizeCounter(data.usedCount) + 1,
-        fallbackCount: normalizeCounter(data.fallbackCount) + fallbackIncrement,
-        externalAiCount: normalizeCounter(data.externalAiCount) + externalAiIncrement,
-        rejectedExternalAiCount: normalizeCounter(data.rejectedExternalAiCount) + rejectedExternalIncrement,
-        updatedAt,
+        engine: PANDA_ENGINE,
+        usedCount: normalizeCounter(data.usedCount) + increments.usedCount,
+        fallbackCount: normalizeCounter(data.fallbackCount) + increments.fallbackCount,
+        externalAiCount: normalizeCounter(data.externalAiCount) + increments.externalAiCount,
+        rejectedExternalAiCount:
+          normalizeCounter(data.rejectedExternalAiCount)
+          + increments.rejectedExternalAiCount,
+        updatedAt: timestamp,
       })
-      return
+    } else {
+      transaction.set(dailyUsageRef, {
+        uid: payload.uid,
+        dateKey: payload.dateKey,
+        environment: payload.environment,
+        engine: PANDA_ENGINE,
+        usedCount: increments.usedCount,
+        fallbackCount: increments.fallbackCount,
+        externalAiCount: increments.externalAiCount,
+        rejectedExternalAiCount: increments.rejectedExternalAiCount,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      })
     }
 
-    transaction.set(dailyUsageRef, {
-      uid: payload.uid,
-      dateKey: payload.dateKey,
-      environment: payload.environment,
-      engine: payload.engine,
-      usedCount: 1,
-      fallbackCount: fallbackIncrement,
-      externalAiCount: externalAiIncrement,
-      rejectedExternalAiCount: rejectedExternalIncrement,
-      createdAt: updatedAt,
-      updatedAt,
-    })
+    created = true
   })
 
-  return { ok: true, skippedRemote: false, payload }
-}
-
-async function createRemoteUsageRecords(adapter, payload) {
-  const [logResult, dailyUsageResult] = await Promise.all([
-    createRemoteUsageLog(adapter, payload),
-    updateRemoteDailyUsage(adapter, payload),
-  ])
-
   return {
-    ok: logResult.ok && dailyUsageResult.ok,
-    skippedRemote: logResult.skippedRemote && dailyUsageResult.skippedRemote,
-    payload: logResult.payload || payload,
-    dailyUsage: dailyUsageResult,
+    ok: true,
+    skippedRemote: false,
+    created,
+    payload,
   }
 }
 
@@ -232,50 +342,250 @@ export function buildPandaUsagePayload({
   intent = PANDA_INTENTS_CANONICAL.OUT_OF_SCOPE,
   source = PANDA_SOURCES.NONE,
   status = PANDA_STATUSES.FALLBACK,
-  message = '',
   answer = null,
   latencyMs = null,
-  fallbackUsed = false,
-  gapLogged = false,
   knowledgeGapId = null,
   draftId = null,
-  geminiUsed = false,
+  draftCreated = null,
+  draftPersistenceAttempted = null,
+  draftPersistenceFailed = null,
+  draftPersistenceSkipped = null,
+  draftPersistenceSkippedReason = null,
+  draftPersistenceOperation = null,
+  draftPersistenceErrorCode = null,
+  draftPersistenceErrorMessage = null,
   externalAiUsed = false,
   aiProvider = null,
   provider = null,
   model = null,
   validationStatus = null,
   errorCode = null,
+  canonicalQuery = null,
+  requestId = null,
+  route = null,
+  cacheHit = null,
+  cacheLayer = null,
+  modelAttempted = null,
+  attemptCount = null,
+  retryUsed = null,
+  successful = null,
+  rejected = null,
+  failed = null,
+  totalMs = null,
+  modelMs = null,
+  validationMs = null,
+  rateLimited = null,
+  timeout = null,
+  rejectionReasons = null,
 } = {}) {
   const canonicalIntent = normalizePandaIntent(intent)
   const canonicalSource = normalizePandaSource(source)
-  const canonicalProvider = normalizeProvider({ externalAiUsed, provider, aiProvider })
-  const canonicalValidationStatus = validationStatus || answer?.validation?.status || PANDA_VALIDATION_STATUSES.NOT_APPLICABLE
+  const canonicalValidationStatus = validationStatus
+    || answer?.validation?.status
+    || PANDA_VALIDATION_STATUSES.NOT_APPLICABLE
+
+  const timing = answer?.meta?.timing || answer?.timing || {}
+  const cache = answer?.meta?.cache || answer?.cache || {}
+  const resolvedTotalMs = normalizeMilliseconds(
+    totalMs ?? timing.totalMs ?? latencyMs,
+  )
+  const resolvedStatus = canonicalUsageStatus({
+    status,
+    validationStatus: canonicalValidationStatus,
+    timeout,
+    rateLimited,
+    errorCode,
+  })
+  const resolvedSource = canonicalUsageSource({
+    source: canonicalSource,
+    status: resolvedStatus,
+    externalAiUsed,
+  })
+  const trustedSource = [
+    'official',
+    'firestore_official',
+    PANDA_SOURCES.OFFICIAL_FIRESTORE,
+    PANDA_SOURCES.BUNDLED_KNOWLEDGE,
+  ].includes(resolvedSource)
+
+  const answerMeta = answer?.meta || {}
+  const answerData = answer?.data || {}
+  const resolvedDraftId = normalizeNullableString(
+    draftId
+      ?? answer?.draftId
+      ?? answerMeta.draftId
+      ?? answerData.draftId,
+    160,
+  )
+  const resolvedDraftPersistenceAttempted = Boolean(
+    draftPersistenceAttempted
+      ?? answerMeta.draftPersistenceAttempted
+      ?? answerData.draftPersistenceAttempted
+      ?? false,
+  )
+  const resolvedDraftPersistenceFailed = Boolean(
+    draftPersistenceFailed
+      ?? answerMeta.draftPersistenceFailed
+      ?? answerData.draftPersistenceFailed
+      ?? false,
+  )
+  const resolvedDraftPersistenceSkipped = Boolean(
+    draftPersistenceSkipped
+      ?? answerMeta.draftPersistenceSkipped
+      ?? answerData.draftPersistenceSkipped
+      ?? false,
+  )
+  const resolvedDraftPersistenceSkippedReason = normalizeNullableString(
+    draftPersistenceSkippedReason
+      ?? answerMeta.draftPersistenceSkippedReason
+      ?? answerData.draftPersistenceSkippedReason,
+    MAX_ERROR_CODE_LENGTH,
+  )
+  const resolvedDraftPersistenceOperation = normalizeNullableString(
+    draftPersistenceOperation
+      ?? answerMeta.draftPersistenceOperation
+      ?? answerData.draftPersistenceOperation
+      ?? answerMeta.draftPersistenceContext?.operation
+      ?? answerData.draftPersistenceContext?.operation,
+    MAX_OPERATION_LENGTH,
+  )
+  const resolvedDraftPersistenceErrorCode = normalizeNullableString(
+    draftPersistenceErrorCode
+      ?? answerMeta.draftPersistenceErrorCode
+      ?? answerData.draftPersistenceErrorCode,
+    MAX_ERROR_CODE_LENGTH,
+  )
+  const resolvedDraftPersistenceErrorMessage = normalizeNullableString(
+    draftPersistenceErrorMessage
+      ?? answerMeta.draftPersistenceErrorMessage
+      ?? answerData.draftPersistenceErrorMessage,
+    MAX_ERROR_MESSAGE_LENGTH,
+  )
+  const resolvedDraftCreated = Boolean(
+    resolvedDraftId
+      && (
+        draftCreated
+        ?? answerMeta.draftCreated
+        ?? answerData.draftCreated
+        ?? false
+      ),
+  )
+
+  const resolvedCacheHit = Boolean(
+    cacheHit ?? cache.hit ?? answerMeta.cacheHit ?? false,
+  )
+  const resolvedExternalAiUsed = Boolean(
+    externalAiUsed
+      || resolvedSource === PANDA_SOURCES.CLOUDFLARE_WORKERS_AI,
+  )
+  const canonicalProvider = normalizeProvider({
+    externalAiUsed: resolvedExternalAiUsed,
+    provider,
+    aiProvider,
+  })
+  const resolvedModelAttempted = Boolean(
+    modelAttempted
+      ?? answerMeta.modelAttempted
+      ?? answerData.modelAttempted
+      ?? (resolvedExternalAiUsed && !resolvedCacheHit),
+  )
+  const rawAttemptCount = Number(
+    attemptCount
+      ?? answerMeta.attemptCount
+      ?? answerData.attemptCount
+      ?? (resolvedModelAttempted ? 1 : 0),
+  )
+  const resolvedAttemptCount = resolvedModelAttempted
+    ? Math.max(
+      1,
+      Math.min(
+        2,
+        Number.isFinite(rawAttemptCount) ? Math.floor(rawAttemptCount) : 1,
+      ),
+    )
+    : 0
+  const resolvedRetryUsed = Boolean(
+    retryUsed
+      ?? answerMeta.retryUsed
+      ?? answerData.retryUsed
+      ?? resolvedAttemptCount > 1,
+  )
+  const resolvedSuccessful = Boolean(
+    successful ?? ['success', 'requires_review'].includes(resolvedStatus),
+  )
+  const resolvedRejected = Boolean(
+    rejected ?? resolvedStatus === 'rejected',
+  )
+  const resolvedFailed = Boolean(
+    failed ?? [
+      'timeout',
+      'rate_limited',
+      'offline',
+      'unauthorized',
+      'forbidden',
+      'configuration_error',
+    ].includes(resolvedStatus),
+  )
 
   return {
-    requestId: answer?.meta?.requestId || createRequestId('panda_req'),
+    requestId: requestId || answerMeta.requestId || createRequestId('panda_req'),
     uid: userId || null,
     engine: PANDA_ENGINE,
-    engineVersion: PANDA_ENGINE_VERSION,
     environment: getPandaRuntimeEnvironment(),
-    mode: answer?.mode || 'lookup',
     intent: canonicalIntent,
-    status,
-    source: canonicalSource,
-    externalAiUsed: Boolean(externalAiUsed),
+    direction: String(canonicalQuery?.direction || answer?.direction || '').trim() || null,
+    queryHash: String(canonicalQuery?.queryHash || answerMeta.queryHash || '').trim().slice(0, 120) || null,
+    canonicalKey: String(
+      canonicalQuery?.phraseCandidateNoTone
+      || canonicalQuery?.phraseCandidate
+      || '',
+    ).trim().slice(0, 240) || null,
+    status: resolvedStatus,
+    source: resolvedSource,
+    attempted: true,
+    successful: resolvedSuccessful,
+    rejected: resolvedRejected,
+    failed: resolvedFailed,
+    externalAiUsed: resolvedExternalAiUsed,
     provider: canonicalProvider,
-    model: canonicalProvider ? (model || answer?.model || null) : null,
+    model: resolvedModelAttempted && canonicalProvider
+      ? (model || answer?.model || null)
+      : null,
+    modelAttempted: resolvedModelAttempted,
+    attemptCount: resolvedAttemptCount,
+    retryUsed: resolvedRetryUsed,
     validationStatus: canonicalValidationStatus,
-    draftId: draftId || answer?.draftId || null,
-    knowledgeGapId: knowledgeGapId || null,
-    latencyMs: typeof latencyMs === 'number' ? Math.max(0, Math.round(latencyMs)) : 0,
-    errorCode: errorCode || null,
-    dateKey: getDateKey(),
-    messagePreview: clip(message, MAX_MESSAGE_PREVIEW),
-    answerPreview: previewFromAnswer(answer),
-    fallbackUsed: Boolean(fallbackUsed),
-    gapLogged: Boolean(gapLogged),
-    geminiUsed: Boolean(geminiUsed),
+    verificationLevel: trustedSource
+      ? 'trusted'
+      : (resolvedSource === PANDA_SOURCES.CLOUDFLARE_WORKERS_AI ? 'ai_generated' : null),
+    draftId: resolvedDraftId,
+    draftCreated: resolvedDraftCreated,
+    draftPersistenceAttempted: resolvedDraftPersistenceAttempted,
+    draftPersistenceFailed: resolvedDraftPersistenceFailed,
+    draftPersistenceSkipped: resolvedDraftPersistenceSkipped,
+    draftPersistenceSkippedReason: resolvedDraftPersistenceSkippedReason,
+    draftPersistenceOperation: resolvedDraftPersistenceOperation,
+    draftPersistenceErrorCode: resolvedDraftPersistenceErrorCode,
+    draftPersistenceErrorMessage: resolvedDraftPersistenceErrorMessage,
+    knowledgeGapId: normalizeNullableString(knowledgeGapId, 140),
+    route: normalizeNullableString(route || globalThis?.location?.pathname, 120),
+    cacheHit: resolvedCacheHit,
+    cacheLayer: normalizeNullableString(
+      cacheLayer ?? cache.layer ?? answerMeta.cacheLayer,
+      80,
+    ),
+    timeout: Boolean(timeout || resolvedStatus === 'timeout'),
+    rateLimited: Boolean(rateLimited || resolvedStatus === 'rate_limited'),
+    dateKey: getPandaAnalyticsDateKey(),
+    totalMs: resolvedTotalMs,
+    modelMs: normalizeMilliseconds(modelMs ?? timing.modelMs),
+    validationMs: normalizeMilliseconds(validationMs ?? timing.validationMs),
+    reasonCodes: normalizeReasonCodes(
+      rejectionReasons
+      || answer?.validation?.reasonCodes
+      || answer?.validation?.errors,
+    ),
+    warnings: normalizeReasonCodes(answer?.validation?.warnings),
     createdAt: new Date().toISOString(),
   }
 }
@@ -283,58 +593,32 @@ export function buildPandaUsagePayload({
 export function incrementLocalPandaUsage(intent = 'unknown') {
   const store = getSessionStore()
   if (!store) return 0
-  const key = `${SESSION_COUNTER_KEY}:${getDateKey()}:${intent}`
+
+  const key = `${SESSION_COUNTER_KEY}:${getPandaAnalyticsDateKey()}:${intent}`
   const current = Number.parseInt(store.getItem(key) || '0', 10) || 0
   const next = current + 1
   store.setItem(key, String(next))
   return next
 }
 
-export async function logPandaUsage({
-  userId,
-  intent,
-  source,
-  status,
-  message = '',
-  answer = null,
-  latencyMs = null,
-  fallbackUsed = false,
-  gapLogged = false,
-  knowledgeGapId = null,
-  draftId = null,
-  geminiUsed = false,
-  externalAiUsed = false,
-  aiProvider = null,
-  provider = null,
-  model = null,
-  validationStatus = null,
-  errorCode = null,
-  adapter = null,
-} = {}) {
-  incrementLocalPandaUsage(intent)
+export async function logPandaUsage(options = {}) {
+  incrementLocalPandaUsage(options.intent)
 
-  const payload = buildPandaUsagePayload({
-    userId,
-    intent,
-    source,
-    status,
-    message,
-    answer,
-    latencyMs,
-    fallbackUsed,
-    gapLogged,
-    knowledgeGapId,
-    draftId,
-    geminiUsed,
-    externalAiUsed,
-    aiProvider,
-    provider,
-    model,
-    validationStatus,
-    errorCode,
-  })
+  const payload = buildPandaUsagePayload(options)
+  const adapter = options.adapter
 
-  if (!adapter?.db || !adapter?.firestoreApi || !payload.uid) return { ok: true, skippedRemote: true, payload }
-  if (!isRemoteUsageLoggingEnabled()) return { ok: true, skippedRemote: true, remoteDisabled: true, payload }
+  if (!adapter?.db || !adapter?.firestoreApi || !payload.uid) {
+    return { ok: true, skippedRemote: true, payload }
+  }
+
+  if (!isRemoteUsageLoggingEnabled()) {
+    return {
+      ok: true,
+      skippedRemote: true,
+      remoteDisabled: true,
+      payload,
+    }
+  }
+
   return createRemoteUsageRecords(adapter, payload)
 }

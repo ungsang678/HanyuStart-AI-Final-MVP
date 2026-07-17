@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { LogOut, Save } from 'lucide-vue-next'
 
 import SmartImage from '../../components/image/SmartImage.vue'
+import AccountSecurityCard from '../../components/profile/AccountSecurityCard.vue'
 import AppButton from '../../components/ui/AppButton.vue'
 import AppInput from '../../components/ui/AppInput.vue'
 import AppModal from '../../components/ui/AppModal.vue'
@@ -62,7 +63,7 @@ watch(
     profileForm.fullName = authStore.profile?.fullName || authStore.user?.displayName || ''
     profileForm.email = authStore.profile?.email || authStore.user?.email || ''
     profileForm.learningGoal = authStore.profile?.learningGoal || ''
-    profileForm.preferredDailyStudyTime = authStore.profile?.preferredDailyStudyTime || ''
+    profileForm.preferredDailyStudyTime = authStore.profile?.preferredDailyStudyTime ?? ''
     profileForm.pronunciationConfidence = authStore.profile?.pronunciationConfidence || ''
   },
   { immediate: true },
@@ -112,7 +113,7 @@ async function saveProfile() {
     const updates = {
       fullName: profileForm.fullName.trim(),
       learningGoal: profileForm.learningGoal.trim(),
-      preferredDailyStudyTime: profileForm.preferredDailyStudyTime.trim(),
+      preferredDailyStudyTime: profileForm.preferredDailyStudyTime,
       pronunciationConfidence: profileForm.pronunciationConfidence.trim(),
     }
 
@@ -234,6 +235,12 @@ onBeforeUnmount(revokeAvatarPreview)
         id="profile-daily-time"
         v-model="profileForm.preferredDailyStudyTime"
         label="Thời lượng học mỗi ngày"
+        type="number"
+        min="5"
+        max="480"
+        step="5"
+        inputmode="numeric"
+        hint="5-480 phút"
         :disabled="isSaving"
       />
       <AppInput
@@ -262,6 +269,8 @@ onBeforeUnmount(revokeAvatarPreview)
 
       <p v-if="notice" class="profile-note" role="status">{{ notice }}</p>
     </form>
+
+    <AccountSecurityCard />
 
     <AppModal
       :open="isLogoutOpen"

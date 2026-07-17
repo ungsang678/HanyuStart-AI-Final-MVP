@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import NotificationPopover from './NotificationPopover.vue'
 import { formatUnreadNotificationCount, useNotificationStore } from '../../stores/notification.store'
 import { useAuthStore } from '../../stores/auth.store'
+import { useToast } from '../../composables/useToast'
 
 const props = defineProps({
   roleScope: {
@@ -17,12 +18,20 @@ const props = defineProps({
 const router = useRouter()
 const authStore = useAuthStore()
 const notificationStore = useNotificationStore()
+const toast = useToast()
 const isOpen = ref(false)
 const rootRef = ref(null)
 const triggerRef = ref(null)
+const popoverPortalRef = ref(null)
+const popoverStyle = ref({})
 const popoverId = `notification-popover-${props.roleScope}`
 
-const uid = computed(() => authStore.profile?.uid || authStore.user?.uid || '')
+const uid = computed(() => (
+  authStore.profile?.uid
+  || authStore.user?.uid
+  || authStore.firebaseUser?.uid
+  || ''
+))
 const visibleNotifications = computed(() => notificationStore.visibleNotifications)
 const badgeLabel = computed(() => formatUnreadNotificationCount(notificationStore.unreadCount))
 const ariaLabel = computed(() => {
@@ -31,16 +40,38 @@ const ariaLabel = computed(() => {
   return `Mở thông báo, ${count > 99 ? 'hơn 99' : count} thông báo chưa đọc`
 })
 
-async function refreshNotifications() {
-  try {
-    await notificationStore.fetchNotifications({ roleScope: props.roleScope })
-  } catch {
-    // Store already exposes a normalized error for the popover.
-  }
+function showMutationError(result) {
+  if (result?.ok !== false) return
+  toast.showError(result.error || 'Không thể xử lý thông báo lúc này.', {
+    title: 'Thông báo chưa được cập nhật',
+  })
 }
 
-async function refreshUnreadCount() {
-  await notificationStore.fetchUnreadCount({ roleScope: props.roleScope })
+function updatePopoverPosition() {
+  if (!isOpen.value || !triggerRef.value || typeof window === 'undefined') return
+
+  const triggerRect = triggerRef.value.getBoundingClientRect()
+  const viewportWidth = window.innerWidth
+  const viewportHeight = window.innerHeight
+  const sideGap = 12
+  const popoverWidth = Math.min(380, Math.max(280, viewportWidth - sideGap * 2))
+  const preferredLeft = triggerRect.right - popoverWidth
+  const left = Math.min(
+    Math.max(sideGap, preferredLeft),
+    Math.max(sideGap, viewportWidth - popoverWidth - sideGap),
+  )
+  const top = Math.min(triggerRect.bottom + 10, Math.max(sideGap, viewportHeight - 220))
+  const maxHeight = Math.max(200, viewportHeight - top - sideGap)
+
+  popoverStyle.value = {
+    position: 'fixed',
+    top: `${Math.round(top)}px`,
+    left: `${Math.round(left)}px`,
+    right: 'auto',
+    width: `${Math.round(popoverWidth)}px`,
+    maxHeight: `${Math.round(maxHeight)}px`,
+    zIndex: 1000,
+  }
 }
 
 function closePopover({ restoreFocus = true } = {}) {
@@ -50,8 +81,19 @@ function closePopover({ restoreFocus = true } = {}) {
 }
 
 async function openPopover() {
+  notificationStore.clearMutationError()
   isOpen.value = true
-  await refreshNotifications()
+  await nextTick()
+  updatePopoverPosition()
+
+  // The real-time listener is the main data source. This one-shot sync covers a
+  // reconnect window without reloading the whole application.
+  if (!notificationStore.isRealtimeConnected) {
+    await notificationStore.syncNow({
+      uid: uid.value,
+      roleScope: props.roleScope,
+    })
+  }
 }
 
 async function togglePopover() {
@@ -65,6 +107,7 @@ async function togglePopover() {
 function handleDocumentPointerDown(event) {
   if (!isOpen.value) return
   if (rootRef.value?.contains(event.target)) return
+  if (popoverPortalRef.value?.contains(event.target)) return
   closePopover({ restoreFocus: false })
 }
 
@@ -72,14 +115,26 @@ function handleDocumentKeydown(event) {
   if (event.key === 'Escape') closePopover()
 }
 
-async function setFilter(filter) {
+function handleViewportChange() {
+  if (isOpen.value) updatePopoverPosition()
+}
+
+function setFilter(filter) {
+  notificationStore.clearMutationError()
   notificationStore.setFilter(filter)
-  await refreshNotifications()
 }
 
 async function openNotification(notification) {
   if (!notification.isRead) {
-    await notificationStore.markAsRead(notification.id, { roleScope: props.roleScope })
+    const result = await notificationStore.markAsRead(notification.id, {
+      uid: uid.value,
+      roleScope: props.roleScope,
+    })
+
+    if (!result.ok) {
+      showMutationError(result)
+      return
+    }
   }
 
   closePopover({ restoreFocus: false })
@@ -87,21 +142,44 @@ async function openNotification(notification) {
 }
 
 async function markAsRead(notification) {
-  await notificationStore.markAsRead(notification.id, { roleScope: props.roleScope })
+  const result = await notificationStore.markAsRead(notification.id, {
+    uid: uid.value,
+    roleScope: props.roleScope,
+  })
+  showMutationError(result)
 }
 
 async function deleteNotification(notification) {
-  await notificationStore.deleteNotification(notification.id, { roleScope: props.roleScope })
+  const result = await notificationStore.deleteNotification(notification.id, {
+    uid: uid.value,
+    roleScope: props.roleScope,
+  })
+  showMutationError(result)
 }
 
 async function markAllAsRead() {
-  await notificationStore.markAllAsRead({ roleScope: props.roleScope })
+  const result = await notificationStore.markAllAsRead({
+    uid: uid.value,
+    roleScope: props.roleScope,
+  })
+  showMutationError(result)
 }
 
 watch(
   [uid, () => props.roleScope],
-  () => {
-    refreshUnreadCount()
+  ([nextUid]) => {
+    closePopover({ restoreFocus: false })
+
+    if (!nextUid) {
+      notificationStore.stopRealtimeSubscription({ clearData: true })
+      return
+    }
+
+    notificationStore.startRealtimeSubscription({
+      uid: nextUid,
+      roleScope: props.roleScope,
+      limitCount: 30,
+    })
   },
   { immediate: true },
 )
@@ -109,11 +187,16 @@ watch(
 onMounted(() => {
   document.addEventListener('pointerdown', handleDocumentPointerDown, true)
   document.addEventListener('keydown', handleDocumentKeydown)
+  window.addEventListener('resize', handleViewportChange)
+  window.addEventListener('scroll', handleViewportChange, true)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', handleDocumentPointerDown, true)
   document.removeEventListener('keydown', handleDocumentKeydown)
+  window.removeEventListener('resize', handleViewportChange)
+  window.removeEventListener('scroll', handleViewportChange, true)
+  notificationStore.stopRealtimeSubscription()
 })
 </script>
 
@@ -135,19 +218,30 @@ onBeforeUnmount(() => {
       </span>
     </button>
 
-    <NotificationPopover
-      v-if="isOpen"
-      :id="popoverId"
-      :notifications="visibleNotifications"
-      :unread-count="notificationStore.unreadCount"
-      :active-filter="notificationStore.activeFilter"
-      :is-loading="notificationStore.isLoading"
-      :error="notificationStore.error"
-      @filter="setFilter"
-      @mark-all-read="markAllAsRead"
-      @open="openNotification"
-      @read="markAsRead"
-      @delete="deleteNotification"
-    />
+    <Teleport to="body">
+      <div
+        v-if="isOpen"
+        ref="popoverPortalRef"
+        class="notification-bell__portal"
+      >
+        <NotificationPopover
+          :id="popoverId"
+          :style="popoverStyle"
+          :notifications="visibleNotifications"
+          :unread-count="notificationStore.unreadCount"
+          :active-filter="notificationStore.activeFilter"
+          :is-loading="notificationStore.isLoading"
+          :load-error="notificationStore.loadError || notificationStore.realtimeError"
+          :mutation-error="notificationStore.mutationError"
+          :pending-notification-ids="notificationStore.pendingNotificationIds"
+          :is-marking-all="notificationStore.isMarkingAll"
+          @filter="setFilter"
+          @mark-all-read="markAllAsRead"
+          @open="openNotification"
+          @read="markAsRead"
+          @delete="deleteNotification"
+        />
+      </div>
+    </Teleport>
   </div>
 </template>

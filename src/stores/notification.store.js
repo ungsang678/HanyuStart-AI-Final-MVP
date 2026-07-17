@@ -10,16 +10,32 @@ import {
   markNotificationAsRead,
   normalizeNotificationError,
   softDeleteNotification,
+  subscribeToMyNotifications,
 } from '../services/firestore/notification-service'
 
 export { formatUnreadNotificationCount, resolveUnreadCountAfterRead }
 
-function getContext(roleScope) {
+let stopRealtimeListener = null
+let activeRealtimeKey = ''
+
+function getContext(roleScope, uidOverride = '') {
   const authStore = useAuthStore()
   return {
-    uid: authStore.profile?.uid || authStore.user?.uid || authStore.firebaseUser?.uid || '',
+    uid: uidOverride
+      || authStore.profile?.uid
+      || authStore.user?.uid
+      || authStore.firebaseUser?.uid
+      || '',
     roleScope: roleScope || (authStore.isAdmin ? 'admin' : 'user'),
   }
+}
+
+function withoutValue(items, value) {
+  return items.filter((item) => item !== value)
+}
+
+function makeSubscriptionKey(uid, roleScope) {
+  return `${String(uid || '').trim()}:${String(roleScope || 'user').trim()}`
 }
 
 export const useNotificationStore = defineStore('notification', {
@@ -27,9 +43,20 @@ export const useNotificationStore = defineStore('notification', {
     notifications: [],
     unreadCount: 0,
     isLoading: false,
-    error: '',
+
+    loadError: '',
+    countError: '',
+    mutationError: '',
+    realtimeError: '',
+
+    pendingNotificationIds: [],
+    isMarkingAll: false,
     activeFilter: 'all',
     currentRoleScope: '',
+
+    isRealtimeConnected: false,
+    realtimeSubscriptionKey: '',
+    lastSyncedAt: null,
   }),
 
   getters: {
@@ -38,11 +65,28 @@ export const useNotificationStore = defineStore('notification', {
         ? state.notifications.filter((notification) => !notification.isRead)
         : state.notifications
     ),
+
+    error: (state) => state.loadError,
+
+    isNotificationPending: (state) => (notificationId) => (
+      state.pendingNotificationIds.includes(notificationId)
+    ),
   },
 
   actions: {
     clearError() {
-      this.error = ''
+      this.loadError = ''
+      this.countError = ''
+      this.mutationError = ''
+      this.realtimeError = ''
+    },
+
+    clearLoadError() {
+      this.loadError = ''
+    },
+
+    clearMutationError() {
+      this.mutationError = ''
     },
 
     setFilter(filter) {
@@ -56,29 +100,109 @@ export const useNotificationStore = defineStore('notification', {
       this.currentRoleScope = nextRoleScope
       this.notifications = []
       this.unreadCount = 0
-      this.error = ''
+      this.isLoading = false
+      this.loadError = ''
+      this.countError = ''
+      this.mutationError = ''
+      this.realtimeError = ''
+      this.pendingNotificationIds = []
+      this.isMarkingAll = false
       this.activeFilter = 'all'
+      this.isRealtimeConnected = false
+      this.realtimeSubscriptionKey = ''
+      this.lastSyncedAt = null
+    },
+
+    stopRealtimeSubscription({ clearData = false } = {}) {
+      stopRealtimeListener?.()
+      stopRealtimeListener = null
+      activeRealtimeKey = ''
+
+      this.isRealtimeConnected = false
+      this.realtimeSubscriptionKey = ''
+
+      if (clearData) {
+        this.notifications = []
+        this.unreadCount = 0
+        this.lastSyncedAt = null
+      }
+    },
+
+    startRealtimeSubscription(options = {}) {
+      const context = getContext(options.roleScope, options.uid)
+      this.setRoleScope(context.roleScope)
+
+      if (!context.uid) {
+        this.stopRealtimeSubscription({ clearData: true })
+        return false
+      }
+
+      const subscriptionKey = makeSubscriptionKey(context.uid, context.roleScope)
+      if (stopRealtimeListener && activeRealtimeKey === subscriptionKey) {
+        return true
+      }
+
+      this.stopRealtimeSubscription()
+      this.clearLoadError()
+      this.realtimeError = ''
+      this.isLoading = this.notifications.length === 0
+      activeRealtimeKey = subscriptionKey
+      this.realtimeSubscriptionKey = subscriptionKey
+
+      stopRealtimeListener = subscribeToMyNotifications({
+        uid: context.uid,
+        roleScope: context.roleScope,
+        limitCount: options.limitCount ?? 30,
+        onData: ({ notifications, unreadCount }) => {
+          if (activeRealtimeKey !== subscriptionKey) return
+
+          this.notifications = notifications
+          this.unreadCount = unreadCount
+          this.isLoading = false
+          this.isRealtimeConnected = true
+          this.loadError = ''
+          this.countError = ''
+          this.realtimeError = ''
+          this.lastSyncedAt = new Date().toISOString()
+        },
+        onError: (error) => {
+          if (activeRealtimeKey !== subscriptionKey) return
+
+          this.isLoading = false
+          this.isRealtimeConnected = false
+          this.realtimeError = normalizeNotificationError(error, 'load')
+
+          // Keep any rows already loaded. A real-time reconnect failure should
+          // not blank the popover or reset the unread badge.
+          if (this.notifications.length === 0) {
+            this.loadError = this.realtimeError
+          }
+        },
+      })
+
+      return true
     },
 
     async fetchNotifications(options = {}) {
-      const context = getContext(options.roleScope)
+      const context = getContext(options.roleScope, options.uid)
       this.setRoleScope(context.roleScope)
 
       if (!context.uid) {
         this.notifications = []
         this.unreadCount = 0
+        this.loadError = ''
         return []
       }
 
-      this.isLoading = true
-      this.clearError()
+      this.isLoading = this.notifications.length === 0
+      this.clearLoadError()
 
       try {
         const [notifications, unreadCount] = await Promise.all([
           listMyNotifications({
             uid: context.uid,
             roleScope: context.roleScope,
-            unreadOnly: this.activeFilter === 'unread',
+            unreadOnly: false,
             limitCount: options.limitCount ?? 30,
           }),
           getMyUnreadNotificationCount(context),
@@ -86,89 +210,146 @@ export const useNotificationStore = defineStore('notification', {
 
         this.notifications = notifications
         this.unreadCount = unreadCount
+        this.countError = ''
+        this.lastSyncedAt = new Date().toISOString()
         return this.notifications
       } catch (error) {
-        this.error = normalizeNotificationError(error)
-        throw new Error(this.error)
+        this.loadError = normalizeNotificationError(error, 'load')
+        throw new Error(this.loadError)
       } finally {
         this.isLoading = false
       }
     },
 
+    async syncNow(options = {}) {
+      try {
+        await this.fetchNotifications(options)
+        return { ok: true, unreadCount: this.unreadCount }
+      } catch (error) {
+        return {
+          ok: false,
+          error: this.loadError || normalizeNotificationError(error, 'load'),
+        }
+      }
+    },
+
     async fetchUnreadCount(options = {}) {
-      const context = getContext(options.roleScope)
+      const context = getContext(options.roleScope, options.uid)
       this.setRoleScope(context.roleScope)
 
       if (!context.uid) {
         this.unreadCount = 0
+        this.countError = ''
         return 0
       }
 
       try {
         this.unreadCount = await getMyUnreadNotificationCount(context)
+        this.countError = ''
         return this.unreadCount
       } catch (error) {
-        this.error = normalizeNotificationError(error)
+        this.countError = normalizeNotificationError(error, 'count')
         return this.unreadCount
       }
     },
 
     async markAsRead(notificationId, options = {}) {
-      const context = getContext(options.roleScope)
+      const context = getContext(options.roleScope, options.uid)
       this.setRoleScope(context.roleScope)
+      this.clearMutationError()
+
+      if (this.pendingNotificationIds.includes(notificationId)) {
+        return { ok: false, error: 'Thông báo đang được xử lý.' }
+      }
+
+      this.pendingNotificationIds = [...this.pendingNotificationIds, notificationId]
 
       try {
         const target = this.notifications.find((notification) => notification.id === notificationId)
         const wasUnread = Boolean(target && !target.isRead)
+
         await markNotificationAsRead({
           uid: context.uid,
           notificationId,
           roleScope: context.roleScope,
         })
+
         this.notifications = this.notifications.map((notification) => (
           notification.id === notificationId
-            ? { ...notification, isRead: true, readAt: new Date().toISOString() }
+            ? {
+                ...notification,
+                isRead: true,
+                readAt: notification.readAt || new Date().toISOString(),
+              }
             : notification
         ))
         this.unreadCount = resolveUnreadCountAfterRead(this.unreadCount, wasUnread)
+        return { ok: true }
       } catch (error) {
-        this.error = normalizeNotificationError(error)
+        this.mutationError = normalizeNotificationError(error, 'read')
+        return { ok: false, error: this.mutationError }
+      } finally {
+        this.pendingNotificationIds = withoutValue(this.pendingNotificationIds, notificationId)
       }
     },
 
     async markAllAsRead(options = {}) {
-      const context = getContext(options.roleScope)
+      const context = getContext(options.roleScope, options.uid)
       this.setRoleScope(context.roleScope)
+      this.clearMutationError()
+
+      if (this.isMarkingAll) {
+        return { ok: false, error: 'Thông báo đang được xử lý.' }
+      }
+
+      this.isMarkingAll = true
 
       try {
-        await markAllNotificationsAsRead(context)
+        const updatedCount = await markAllNotificationsAsRead(context)
         this.notifications = this.notifications.map((notification) => ({
           ...notification,
           isRead: true,
           readAt: notification.readAt || new Date().toISOString(),
         }))
         this.unreadCount = 0
+        return { ok: true, updatedCount }
       } catch (error) {
-        this.error = normalizeNotificationError(error)
+        this.mutationError = normalizeNotificationError(error, 'markAll')
+        return { ok: false, error: this.mutationError }
+      } finally {
+        this.isMarkingAll = false
       }
     },
 
     async deleteNotification(notificationId, options = {}) {
-      const context = getContext(options.roleScope)
+      const context = getContext(options.roleScope, options.uid)
       this.setRoleScope(context.roleScope)
+      this.clearMutationError()
+
+      if (this.pendingNotificationIds.includes(notificationId)) {
+        return { ok: false, error: 'Thông báo đang được xử lý.' }
+      }
+
+      this.pendingNotificationIds = [...this.pendingNotificationIds, notificationId]
 
       try {
         const target = this.notifications.find((notification) => notification.id === notificationId)
         const wasUnread = Boolean(target && !target.isRead)
+
         await softDeleteNotification({
           uid: context.uid,
           notificationId,
           roleScope: context.roleScope,
         })
+
         this.notifications = this.notifications.filter((notification) => notification.id !== notificationId)
         this.unreadCount = resolveUnreadCountAfterRead(this.unreadCount, wasUnread)
+        return { ok: true }
       } catch (error) {
-        this.error = normalizeNotificationError(error)
+        this.mutationError = normalizeNotificationError(error, 'delete')
+        return { ok: false, error: this.mutationError }
+      } finally {
+        this.pendingNotificationIds = withoutValue(this.pendingNotificationIds, notificationId)
       }
     },
 
@@ -181,8 +362,14 @@ export const useNotificationStore = defineStore('notification', {
       }
 
       this.setRoleScope(roleScope)
-      this.notifications = [notification, ...this.notifications]
-      if (!notification.isRead) this.unreadCount += 1
+      const existing = this.notifications.find((item) => item.id === notification.id)
+      this.notifications = [
+        notification,
+        ...this.notifications.filter((item) => item.id !== notification.id),
+      ]
+      if (!notification.isRead && (!existing || existing.isRead)) {
+        this.unreadCount += 1
+      }
       return notification
     },
   },

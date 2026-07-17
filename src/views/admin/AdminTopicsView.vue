@@ -25,6 +25,9 @@ const statusFilter = ref('all')
 const isTopicModalOpen = ref(false)
 const editingTopicId = ref('')
 const pendingTopicAction = ref(null)
+const pendingTopicDelete = ref(null)
+const topicDeleteInspection = ref(null)
+const isInspectingDelete = ref(false)
 const topicNotice = ref('')
 
 const topicForm = reactive({
@@ -48,9 +51,21 @@ const columns = [
 
 const filterItems = computed(() => [
   { value: 'all', label: 'Tất cả', active: statusFilter.value === 'all' },
-  { value: LEARNING_STATUSES.PUBLISHED, label: 'Đã xuất bản', active: statusFilter.value === LEARNING_STATUSES.PUBLISHED },
-  { value: LEARNING_STATUSES.DRAFT, label: 'Bản nháp', active: statusFilter.value === LEARNING_STATUSES.DRAFT },
-  { value: LEARNING_STATUSES.ARCHIVED, label: 'Đã lưu trữ', active: statusFilter.value === LEARNING_STATUSES.ARCHIVED },
+  {
+    value: LEARNING_STATUSES.PUBLISHED,
+    label: 'Đã xuất bản',
+    active: statusFilter.value === LEARNING_STATUSES.PUBLISHED,
+  },
+  {
+    value: LEARNING_STATUSES.DRAFT,
+    label: 'Bản nháp',
+    active: statusFilter.value === LEARNING_STATUSES.DRAFT,
+  },
+  {
+    value: LEARNING_STATUSES.ARCHIVED,
+    label: 'Đã lưu trữ',
+    active: statusFilter.value === LEARNING_STATUSES.ARCHIVED,
+  },
 ])
 
 const rows = computed(() => {
@@ -123,9 +138,15 @@ async function saveTopic() {
       title: editingTopicId.value ? 'Chủ đề đã được cập nhật' : 'Chủ đề nháp đã được tạo',
       message: topic.titleVi,
       targetRoute: '/admin/topics',
-      source: { module: 'admin_cms', entityType: 'topic', entityId: topic.id },
+      source: {
+        module: 'admin_cms',
+        entityType: 'topic',
+        entityId: topic.id,
+      },
     })
-    topicNotice.value = editingTopicId.value ? 'Đã lưu thay đổi chủ đề.' : 'Đã tạo chủ đề mới.'
+    topicNotice.value = editingTopicId.value
+      ? 'Đã lưu thay đổi chủ đề.'
+      : 'Đã tạo chủ đề mới.'
     toast.success('Đã lưu chủ đề', topic.titleVi)
     isTopicModalOpen.value = false
   } catch (error) {
@@ -151,12 +172,78 @@ async function confirmTopicAction() {
       title: `Chủ đề ${action}`,
       message: nextTopic.titleVi,
       targetRoute: '/admin/topics',
-      source: { module: 'admin_cms', entityType: 'topic', entityId: nextTopic.id },
+      source: {
+        module: 'admin_cms',
+        entityType: 'topic',
+        entityId: nextTopic.id,
+      },
     })
     toast.success('Đã cập nhật chủ đề', `${nextTopic.titleVi}: ${nextTopic.status}`)
     pendingTopicAction.value = null
   } catch (error) {
     toast.error('Không cập nhật được chủ đề', error.message)
+  }
+}
+
+/**
+ * FIX P0 - archived-only hard delete:
+ * Nút Xóa chỉ xuất hiện cho topic archived. Trước khi mở xác nhận, service dùng
+ * aggregate query để kiểm tra lesson và kiểm tra ảnh runtime đang được tham chiếu.
+ */
+async function requestTopicDelete(topic) {
+  pendingTopicDelete.value = topic
+  topicDeleteInspection.value = null
+  isInspectingDelete.value = true
+
+  try {
+    topicDeleteInspection.value = await adminCmsStore.inspectTopicDelete(topic.id)
+  } catch (error) {
+    pendingTopicDelete.value = null
+    toast.error('Không kiểm tra được điều kiện xóa', error.message)
+  } finally {
+    isInspectingDelete.value = false
+  }
+}
+
+function closeTopicDeleteModal() {
+  if (adminCmsStore.isSaving) return
+  pendingTopicDelete.value = null
+  topicDeleteInspection.value = null
+}
+
+async function confirmTopicDelete() {
+  const topic = pendingTopicDelete.value
+  const inspection = topicDeleteInspection.value
+  if (!topic?.id || !inspection?.canDelete) return
+
+  try {
+    await adminCmsStore.deleteTopic(topic.id)
+
+    // Notification là best-effort; không được biến một delete đã commit thành lỗi UI.
+    notificationStore.createLocalOrRemoteNotification({
+      recipientUserId: authStore.profile?.uid,
+      roleScope: 'admin',
+      type: 'topic_deleted',
+      title: 'Chủ đề đã được xóa vĩnh viễn',
+      message: topic.titleVi,
+      targetRoute: '/admin/topics',
+      source: {
+        module: 'admin_cms',
+        entityType: 'topic',
+        entityId: topic.id,
+      },
+    }).catch((error) => {
+      console.warn('[AdminTopics] Delete notification failed', {
+        code: error?.code || null,
+        message: error?.message || null,
+      })
+    })
+
+    toast.success('Đã xóa chủ đề', topic.titleVi)
+    closeTopicDeleteModal()
+  } catch (error) {
+    topicDeleteInspection.value = error.inspection || topicDeleteInspection.value
+    toast.error('Không xóa được chủ đề', error.message)
   }
 }
 
@@ -186,7 +273,9 @@ onMounted(() => {
     <p v-if="adminCmsStore.error" class="admin-action-note admin-action-note--error" role="alert">
       {{ adminCmsStore.error }}
     </p>
-    <p v-else-if="adminCmsStore.isLoading" class="admin-action-note" role="status">Đang tải chủ đề...</p>
+    <p v-else-if="adminCmsStore.isLoading" class="admin-action-note" role="status">
+      Đang tải chủ đề...
+    </p>
 
     <AdminDataTable :columns="columns" :rows="paginatedItems">
       <template #titleVi="{ row }">
@@ -199,16 +288,33 @@ onMounted(() => {
       <template #actions="{ row }">
         <div class="admin-row-actions">
           <button type="button" @click="openEditTopic(row)">Sửa</button>
-          <button v-if="row.status !== 'published'" type="button" @click="requestTopicAction(row, 'publish')">
-            Xuất bản
-          </button>
-          <button v-if="row.status === 'published'" type="button" @click="requestTopicAction(row, 'unpublish')">
-            Ngừng xuất bản
-          </button>
-          <button v-if="row.status !== 'archived'" type="button" @click="requestTopicAction(row, 'archive')">
-            Lưu trữ
-          </button>
-          <button v-else type="button" @click="requestTopicAction(row, 'unarchive')">Khôi phục</button>
+
+          <template v-if="row.status === LEARNING_STATUSES.DRAFT">
+            <button type="button" @click="requestTopicAction(row, 'publish')">
+              Xuất bản
+            </button>
+            <button type="button" @click="requestTopicAction(row, 'archive')">
+              Lưu trữ
+            </button>
+          </template>
+
+          <template v-else-if="row.status === LEARNING_STATUSES.PUBLISHED">
+            <button type="button" @click="requestTopicAction(row, 'unpublish')">
+              Ngừng xuất bản
+            </button>
+            <button type="button" @click="requestTopicAction(row, 'archive')">
+              Lưu trữ
+            </button>
+          </template>
+
+          <template v-else-if="row.status === LEARNING_STATUSES.ARCHIVED">
+            <button type="button" @click="requestTopicAction(row, 'unarchive')">
+              Khôi phục
+            </button>
+            <button type="button" @click="requestTopicDelete(row)">
+              Xóa
+            </button>
+          </template>
         </div>
       </template>
     </AdminDataTable>
@@ -221,7 +327,9 @@ onMounted(() => {
       @page="setPage"
     />
 
-    <p v-if="topicNotice && !isTopicModalOpen" class="admin-action-note" role="status">{{ topicNotice }}</p>
+    <p v-if="topicNotice && !isTopicModalOpen" class="admin-action-note" role="status">
+      {{ topicNotice }}
+    </p>
 
     <AppModal
       :open="isTopicModalOpen"
@@ -262,11 +370,15 @@ onMounted(() => {
           <span>Ảnh biểu tượng</span>
           <ImagePicker v-model="topicForm.iconSource" variant="thumb" />
         </div>
-        <p v-if="topicNotice" class="admin-action-note admin-action-note--error" role="status">{{ topicNotice }}</p>
+        <p v-if="topicNotice" class="admin-action-note admin-action-note--error" role="status">
+          {{ topicNotice }}
+        </p>
       </div>
 
       <template #footer>
-        <AppButton type="button" variant="secondary" @click="isTopicModalOpen = false">Hủy</AppButton>
+        <AppButton type="button" variant="secondary" @click="isTopicModalOpen = false">
+          Hủy
+        </AppButton>
         <AppButton type="button" :disabled="adminCmsStore.isSaving" @click="saveTopic">
           {{ adminCmsStore.isSaving ? 'Đang lưu...' : 'Lưu thay đổi' }}
         </AppButton>
@@ -280,8 +392,51 @@ onMounted(() => {
       @close="pendingTopicAction = null"
     >
       <template #footer>
-        <AppButton type="button" variant="secondary" @click="pendingTopicAction = null">Hủy</AppButton>
-        <AppButton type="button" @click="confirmTopicAction">Xác nhận</AppButton>
+        <AppButton type="button" variant="secondary" @click="pendingTopicAction = null">
+          Hủy
+        </AppButton>
+        <AppButton type="button" :disabled="adminCmsStore.isSaving" @click="confirmTopicAction">
+          {{ adminCmsStore.isSaving ? 'Đang xử lý...' : 'Xác nhận' }}
+        </AppButton>
+      </template>
+    </AppModal>
+
+    <AppModal
+      :open="Boolean(pendingTopicDelete)"
+      title="Xóa vĩnh viễn chủ đề?"
+      :description="pendingTopicDelete?.titleVi || ''"
+      @close="closeTopicDeleteModal"
+    >
+      <p v-if="isInspectingDelete" class="admin-action-note" role="status">
+        Đang kiểm tra bài học và ảnh phụ thuộc...
+      </p>
+
+      <div v-else-if="topicDeleteInspection" class="admin-form-stack">
+        <p v-if="topicDeleteInspection.canDelete" class="admin-action-note">
+          Chủ đề đã lưu trữ và không còn dữ liệu phụ thuộc. Thao tác xóa không thể hoàn tác.
+        </p>
+
+        <div v-else class="admin-action-note admin-action-note--error" role="alert">
+          <strong>Chưa thể xóa chủ đề.</strong>
+          <ul>
+            <li v-for="blocker in topicDeleteInspection.blockers" :key="blocker.code">
+              {{ blocker.message }}
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <template #footer>
+        <AppButton type="button" variant="secondary" @click="closeTopicDeleteModal">
+          Hủy
+        </AppButton>
+        <AppButton
+          type="button"
+          :disabled="isInspectingDelete || !topicDeleteInspection?.canDelete || adminCmsStore.isSaving"
+          @click="confirmTopicDelete"
+        >
+          {{ adminCmsStore.isSaving ? 'Đang xóa...' : 'Xóa vĩnh viễn' }}
+        </AppButton>
       </template>
     </AppModal>
   </section>

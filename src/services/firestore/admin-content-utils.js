@@ -47,20 +47,53 @@ export function createSlug(value, fallback = 'item') {
   return base || fallback
 }
 
-export function normalizeAdminError(error, fallbackMessage = 'Khong the xu ly du lieu quan tri luc nay.') {
-  if (error?.code === 'permission-denied') {
-    return 'Tai khoan hien tai khong co quyen quan tri noi dung nay.'
+export function classifyAdminQueryError(
+  error,
+  fallbackMessage = 'Không thể xử lý dữ liệu quản trị lúc này.',
+) {
+  const code = String(error?.code || '').toLowerCase()
+  const detail = `${code} ${error?.name || ''} ${error?.message || ''}`
+
+  if (code === 'permission-denied' || /permission[-_ ]denied/i.test(detail)) {
+    return {
+      kind: 'permission_denied',
+      message: 'Tài khoản hiện tại không có quyền đọc hoặc cập nhật dữ liệu quản trị này.',
+    }
   }
 
-  if (error?.code === 'not-found') {
-    return 'Khong tim thay ban ghi can thao tac.'
+  if (code === 'failed-precondition' || /requires an index|index.*required/i.test(detail)) {
+    return {
+      kind: 'index_required',
+      message: 'Truy vấn này cần Firestore index. Hãy deploy index đã kiểm tra rồi thử lại.',
+    }
   }
 
-  if (error?.code === 'unavailable' || error?.code === 'auth/network-request-failed') {
-    return 'Khong the ket noi Firebase. Vui long thu lai.'
+  if (code === 'not-found') {
+    return {
+      kind: 'not_found',
+      message: 'Không tìm thấy bản ghi cần thao tác.',
+    }
   }
 
-  return error?.message || fallbackMessage
+  if (
+    code === 'unavailable'
+    || code === 'auth/network-request-failed'
+    || /network|offline|failed to fetch|timeout/i.test(detail)
+  ) {
+    return {
+      kind: 'network',
+      message: 'Không thể kết nối Firebase. Vui lòng kiểm tra mạng rồi thử lại.',
+    }
+  }
+
+  return {
+    kind: 'unknown',
+    message: error?.message || fallbackMessage,
+  }
+}
+
+export function normalizeAdminError(error, fallbackMessage) {
+  return classifyAdminQueryError(error, fallbackMessage).message
 }
 
 export function normalizeImageSourceForWrite(source, alt = '') {

@@ -1,12 +1,17 @@
 import { USER_STATUSES } from '../../constants/roles'
 import {
   adminListUsers as listUsers,
+  adminListUsersPage as listUsersPage,
   adminUpdateUserStatus as updateUserStatus,
   getUserProfile,
 } from './user-service'
 
 export function adminListUsers() {
   return listUsers()
+}
+
+export function adminListUsersPage(options) {
+  return listUsersPage(options)
 }
 
 export function adminGetUser(uid) {

@@ -14,6 +14,10 @@ const props = defineProps({
     type: Object,
     required: true,
   },
+  isPending: {
+    type: Boolean,
+    default: false,
+  },
 })
 
 const emit = defineEmits(['open', 'read', 'delete'])
@@ -37,9 +41,16 @@ const displayTime = computed(() =>
     :class="{
       'notification-item--unread': !notification.isRead,
       'notification-item--read': notification.isRead,
+      'notification-item--pending': isPending,
     }"
+    :aria-busy="isPending"
   >
-    <button class="notification-item__body" type="button" @click="emit('open', notification)">
+    <button
+      class="notification-item__body"
+      type="button"
+      :disabled="isPending"
+      @click="emit('open', notification)"
+    >
       <span v-if="!notification.isRead" class="notification-item__dot" aria-hidden="true"></span>
       <span class="notification-item__content">
         <span class="notification-item__title-row">
@@ -55,21 +66,29 @@ const displayTime = computed(() =>
         v-if="!notification.isRead"
         class="notification-icon-button"
         type="button"
+        :disabled="isPending"
         :aria-label="NOTIFICATION_ACTION_LABELS.markRead"
         :title="NOTIFICATION_ACTION_LABELS.markRead"
-        @click="emit('read', notification)"
+        @click.stop="emit('read', notification)"
       >
         <Check :size="15" aria-hidden="true" />
       </button>
       <button
         class="notification-icon-button"
         type="button"
+        :disabled="isPending"
         :aria-label="NOTIFICATION_ACTION_LABELS.delete"
         :title="NOTIFICATION_ACTION_LABELS.delete"
-        @click="emit('delete', notification)"
+        @click.stop="emit('delete', notification)"
       >
         <Trash2 :size="15" aria-hidden="true" />
       </button>
     </div>
   </article>
 </template>
+
+<style scoped>
+.notification-item--pending {
+  opacity: 0.68;
+}
+</style>

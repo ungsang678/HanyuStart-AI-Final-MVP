@@ -19,6 +19,22 @@ const props = defineProps({
     type: Number,
     required: true,
   },
+  cursorMode: {
+    type: Boolean,
+    default: false,
+  },
+  hasPrevious: {
+    type: Boolean,
+    default: false,
+  },
+  hasNext: {
+    type: Boolean,
+    default: false,
+  },
+  testId: {
+    type: String,
+    default: '',
+  },
 })
 
 const emit = defineEmits(['page'])
@@ -38,18 +54,20 @@ const itemRange = computed(() => {
 </script>
 
 <template>
-  <nav class="admin-pagination" aria-label="Phân trang">
-    <span>{{ itemRange }} / {{ totalItems }}</span>
+  <nav class="admin-pagination" aria-label="Phân trang" :data-testid="testId || undefined">
+    <span v-if="cursorMode">Trang {{ currentPage }} · {{ totalItems }} bản ghi</span>
+    <span v-else>{{ itemRange }} / {{ totalItems }}</span>
     <div>
       <button
         type="button"
-        :disabled="currentPage <= 1"
+        :disabled="cursorMode ? !hasPrevious : currentPage <= 1"
         aria-label="Trang trước"
         @click="emit('page', currentPage - 1)"
       >
         <ChevronLeft :size="16" aria-hidden="true" />
       </button>
       <button
+        v-if="!cursorMode"
         v-for="page in visiblePages"
         :key="page"
         type="button"
@@ -61,8 +79,9 @@ const itemRange = computed(() => {
       </button>
       <button
         type="button"
-        :disabled="currentPage >= pageCount"
+        :disabled="cursorMode ? !hasNext : currentPage >= pageCount"
         aria-label="Trang sau"
+        :data-testid="testId ? `${testId}/next` : undefined"
         @click="emit('page', currentPage + 1)"
       >
         <ChevronRight :size="16" aria-hidden="true" />

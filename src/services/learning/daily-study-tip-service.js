@@ -1,6 +1,7 @@
-﻿const CACHE_LIMIT = 16
+const CACHE_LIMIT = 16
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
-const PERSISTED_CACHE_PREFIX = 'hanyustart:daily-study-tip:'
+const CACHE_SCHEMA_VERSION = 'v2'
+const PERSISTED_CACHE_PREFIX = `hanyustart:daily-study-tip:${CACHE_SCHEMA_VERSION}:`
 const studyTipCache = new Map()
 
 export const DAILY_STUDY_REASON_CODES = Object.freeze({
@@ -166,31 +167,33 @@ function actionLabel(actionType) {
 
 export function buildDeterministicStudyTip(recommendation) {
   const { facts, allowedAction } = recommendation
-  let tipVi = 'Hãy duy trì một bước học ngắn hôm nay để giữ nhịp.'
-  let reasonVi = 'Tiến độ học tập của bạn đã được dùng để chọn hành động phù hợp.'
+  const lessonName = facts.targetLessonTitle || 'bài học phù hợp'
+  let tipVi = 'Panda gợi ý bạn xem lại tiến độ học tập hôm nay.'
+  let reasonVi = 'Tổng quan tiến độ sẽ giúp bạn chọn đúng nội dung cần tiếp tục hoặc ôn lại.'
 
   if (recommendation.reasonCode === DAILY_STUDY_REASON_CODES.REVIEW_DUE
     || recommendation.reasonCode === DAILY_STUDY_REASON_CODES.WEAK_QUESTIONS) {
-    const count = facts.weakQuestionCount + facts.reviewDueCount
-    tipVi = 'Bạn có ' + count + ' câu cần củng cố trong bài “' + facts.targetLessonTitle + '”.'
-    reasonVi = 'Hãy luyện lại một lượt ngắn trước khi làm Quiz.'
+    tipVi = `Panda đề xuất luyện lại bài “${lessonName}”.`
+    reasonVi = 'Các câu còn chưa vững cho thấy đây là nội dung nên ưu tiên trước khi làm Quiz tiếp theo.'
   } else if (recommendation.reasonCode === DAILY_STUDY_REASON_CODES.LOW_QUIZ_SCORE) {
-    tipVi = 'Quiz gần nhất của bài “' + facts.targetLessonTitle + '” đạt ' + facts.recentQuizScore + ' điểm.'
-    reasonVi = 'Hãy xem lại nội dung và luyện các câu chưa vững.'
+    tipVi = `Panda đề xuất xem lại bài “${lessonName}”.`
+    reasonVi = 'Kết quả Quiz gần nhất cho thấy bạn nên củng cố nội dung cốt lõi trước khi thử lại.'
   } else if (recommendation.reasonCode === DAILY_STUDY_REASON_CODES.CONTINUE_LESSON) {
-    tipVi = 'Tiếp tục bài “' + facts.targetLessonTitle + '” để hoàn thành phần đang học.'
-    reasonVi = 'Một lượt học ngắn giúp bạn giữ nhịp đều hơn.'
+    tipVi = `Panda nhận thấy bạn đang học dở bài “${lessonName}”.`
+    reasonVi = 'Tiếp tục đúng bài đang dang dở sẽ giúp duy trì mạch học và tránh phải bắt đầu lại.'
   } else if (recommendation.reasonCode === DAILY_STUDY_REASON_CODES.START_LESSON) {
-    tipVi = 'Bắt đầu bài “' + facts.targetLessonTitle + '” với một mục tiêu nhỏ.'
-    reasonVi = 'Học từ phần đầu rồi luyện lại ngay sau đó.'
+    tipVi = `Panda gợi ý bắt đầu với bài “${lessonName}”.`
+    reasonVi = 'Đây là bước tiếp theo phù hợp với lộ trình học hiện tại của bạn.'
   }
 
   return {
     ok: true,
+    status: 'fallback',
+    fallbackUsed: true,
     action: 'generate_daily_study_tip',
     source: 'deterministic_fallback',
     data: {
-      title: 'Mẹo học hôm nay',
+      title: 'Gợi ý của Hanyu Panda',
       tipVi,
       reasonVi,
       actionLabel: actionLabel(allowedAction.type),
@@ -212,11 +215,20 @@ function numbersIn(value) {
   return [...String(value || '').matchAll(/\b\d{1,3}\b/g)].map((match) => Number(match[0]))
 }
 
+function removeKnownFactText(value, recommendation) {
+  const title = String(recommendation?.facts?.targetLessonTitle || '').trim()
+  if (!title) return String(value || '')
+  return String(value || '').split(title).join('')
+}
+
 export function validateDailyStudyTipResponse(response, recommendation) {
   const data = response?.data
   const errors = []
+  const providerValidationStatus = response?.validation?.status
+  const acceptedProviderStatuses = new Set(['valid', 'fallback'])
+
   if (!response?.ok || response.action !== 'generate_daily_study_tip') errors.push('invalid_response')
-  if (response?.validation?.status !== 'valid') errors.push('provider_rejected')
+  if (!acceptedProviderStatuses.has(providerValidationStatus)) errors.push('provider_rejected')
   if (!data || typeof data !== 'object') errors.push('invalid_data')
   if (data?.actionType !== recommendation.allowedAction.type) errors.push('action_mismatch')
   if (data?.targetId !== recommendation.allowedAction.targetId) errors.push('target_mismatch')
@@ -239,10 +251,14 @@ export function validateDailyStudyTipResponse(response, recommendation) {
     recommendation.facts.bestScore,
     recommendation.facts.weakQuestionCount + recommendation.facts.reviewDueCount,
   ].map(Number))
-  if (numbersIn(combined).some((value) => !allowedNumbers.has(value))) errors.push('invented_metric')
+  if (numbersIn(removeKnownFactText(combined, recommendation)).some((value) => !allowedNumbers.has(value))) errors.push('invented_metric')
 
   return {
     accepted: errors.length === 0,
+    isFallback: providerValidationStatus === 'fallback'
+      || response?.status === 'fallback'
+      || response?.fallbackUsed === true,
+    providerValidationStatus: providerValidationStatus || null,
     errors: [...new Set(errors)],
   }
 }
@@ -372,7 +388,28 @@ export async function resolveDailyStudyTip({
         errors: validation.errors,
       },
     }
-  const externalAiUsed = validation.accepted
+
+  // FIX FRONTEND WORKER FALLBACK:
+  // A Worker fallback is a valid response after one real model attempt. Keep
+  // fallback status separate from externalAiUsed and cache it to avoid calling
+  // the model again every time Home is opened.
+  const externalAiUsed = Boolean(
+    response?.externalAiUsed
+    || response?.meta?.externalAiUsed
+    || response?.provider
+    || response?.meta?.provider
+    || response?.model
+    || response?.meta?.model,
+  )
+  const provider = externalAiUsed
+    ? response?.meta?.provider || response?.provider || null
+    : null
+  const model = externalAiUsed
+    ? response?.meta?.model
+      || (typeof response?.model === 'string' ? response.model : response?.model?.name)
+      || null
+    : null
+
   const result = {
     ...resolved,
     recommendation,
@@ -381,16 +418,17 @@ export async function resolveDailyStudyTip({
     telemetry: {
       environment,
       action: 'daily_study_tip',
-      status: validation.accepted ? 'success' : 'fallback',
+      status: validation.isFallback || !validation.accepted ? 'fallback' : 'success',
       externalAiUsed,
-      provider: externalAiUsed ? response.meta?.provider || null : null,
-      model: externalAiUsed ? response.meta?.model || null : null,
-      validationStatus: validation.accepted ? 'valid' : resolved.validation.status,
-      latencyMs: Number(response?.meta?.latencyMs || 0),
+      provider,
+      model,
+      validationStatus: resolved.validation?.status || 'not_applicable',
+      latencyMs: Number(response?.meta?.latencyMs || response?.timing?.totalMs || 0),
       factsHash: recommendation.factsHash,
       createdAt: now.toISOString(),
     },
   }
+
   if (validation.accepted) {
     putCache(key, result, now)
     putPersistedCache(key, result, now)

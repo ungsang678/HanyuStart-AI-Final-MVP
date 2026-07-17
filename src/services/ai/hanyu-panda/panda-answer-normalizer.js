@@ -1,11 +1,14 @@
-﻿import {
+import {
   PANDA_SOURCES,
+  PANDA_STATUSES,
   PANDA_VALIDATION_STATUSES,
+  PANDA_VALIDATOR_VERSION,
   createRequestId,
   createValidationResult,
   derivePandaStatus,
   getPandaModeForIntent,
   getPandaRuntimeEnvironment,
+  isAcceptedValidationStatus,
   normalizePandaConfidence,
   normalizePandaConfidenceBand,
   normalizePandaIntent,
@@ -24,13 +27,14 @@ const SOURCE_LABELS = Object.freeze({
   official_firestore: 'Từ dữ liệu bài học đã xuất bản',
   bundled_knowledge: 'Từ hệ thống trợ giảng',
   pending_draft: 'AI gợi ý · Chờ duyệt',
-  cloudflare_workers_ai: 'AI gợi ý · Chờ duyệt',
+  cloudflare_workers_ai: 'AI gợi ý · Đã kiểm tra',
   safe_fallback: 'Câu trả lời giới hạn',
-  none: 'Câu trả lời giới hạn',
+  none: 'Cần người học làm rõ',
 })
 
 const TYPE_LABELS = Object.freeze({
   vocabulary: 'Từ vựng',
+  vocabulary_clarification: 'Làm rõ từ cần tra',
   hanzi: 'Chữ Hán',
   grammar: 'Ngữ pháp',
   translation: 'Dịch câu cơ bản',
@@ -43,6 +47,10 @@ const TYPE_LABELS = Object.freeze({
 })
 
 const VALID_AI_PROVIDERS = new Set(['cloudflare_workers_ai', 'proxy'])
+const UNTRUSTED_RESULT_SOURCES = new Set([
+  PANDA_SOURCES.CLOUDFLARE_WORKERS_AI,
+  PANDA_SOURCES.PENDING_DRAFT,
+])
 
 function asArray(value) {
   if (!value) return []
@@ -55,6 +63,79 @@ function normalizeSource(source) {
 
 function normalizeAiProvider(provider) {
   return VALID_AI_PROVIDERS.has(provider) ? provider : null
+}
+
+function normalizeClarificationOption(option = {}) {
+  return {
+    id: String(option.id || `${option.hanzi || ''}|${option.meaningVi || option.label || ''}`),
+    label: String(option.label || option.meaningVi || option.hanzi || 'Lựa chọn').trim(),
+    query: String(option.query || option.meaningVi || option.hanzi || '').trim(),
+    hanzi: String(option.hanzi || '').trim(),
+    traditional: String(option.traditional || '').trim(),
+    pinyin: String(option.pinyin || '').trim(),
+    meaningVi: String(option.meaningVi || option.label || '').trim(),
+    source: option.source || null,
+  }
+}
+
+function normalizeClarification(value = null) {
+  if (!value || typeof value !== 'object') return null
+
+  const options = asArray(value.options)
+    .map(normalizeClarificationOption)
+    .filter((option) => option.query)
+
+  return {
+    reason: String(value.reason || 'clarification_required'),
+    prompt: String(value.prompt || 'Bạn muốn tra từ nào?'),
+    options,
+  }
+}
+
+function normalizeValidation(partial = {}) {
+  const input = partial.validation && typeof partial.validation === 'object'
+    ? partial.validation
+    : {}
+
+  const explicitStatus = input.status || partial.validationStatus
+  const errors = asArray(input.errors || partial.validationErrors)
+  const warnings = asArray(input.warnings || partial.validationWarnings)
+  const reasonCodes = asArray(input.reasonCodes || [...errors, ...warnings])
+
+  let status = explicitStatus || PANDA_VALIDATION_STATUSES.NOT_APPLICABLE
+
+  if (![PANDA_VALIDATION_STATUSES.VALID,
+    PANDA_VALIDATION_STATUSES.REQUIRES_REVIEW,
+    PANDA_VALIDATION_STATUSES.REJECTED,
+    PANDA_VALIDATION_STATUSES.NOT_APPLICABLE].includes(status)) {
+    status = PANDA_VALIDATION_STATUSES.REJECTED
+  }
+
+  return createValidationResult({
+    ...input,
+    status,
+    errors,
+    warnings,
+    reasonCodes,
+    validatorVersion: Number(input.validatorVersion || PANDA_VALIDATOR_VERSION),
+    evidence: input.evidence || null,
+  })
+}
+
+function blockedPresentation(validationStatus) {
+  if (validationStatus === PANDA_VALIDATION_STATUSES.REQUIRES_REVIEW) {
+    return {
+      title: 'Kết quả đang chờ kiểm duyệt',
+      intro: 'AI đã tạo một gợi ý nhưng chưa có đủ bằng chứng để hiển thị như đáp án đúng.',
+      answer: 'Panda đã chuyển gợi ý này sang hàng chờ kiểm duyệt. Bạn có thể thử lại sau hoặc tra một từ khác.',
+    }
+  }
+
+  return {
+    title: 'Kết quả AI đã bị từ chối',
+    intro: 'Kết quả không vượt qua kiểm tra độ khớp nghĩa.',
+    answer: 'Panda không hiển thị nội dung AI chưa đủ tin cậy.',
+  }
 }
 
 export function getPandaSourceLabel(source) {
@@ -71,26 +152,51 @@ export function createPandaAnswer(partial = {}) {
   const type = partial.type === 'out_of_scope' ? 'fallback' : partial.type || 'fallback'
   const intent = normalizePandaIntent(partial.intent)
   const mode = partial.mode || getPandaModeForIntent(intent)
-  const validation = partial.validation || createValidationResult({
-    status: partial.validationStatus || PANDA_VALIDATION_STATUSES.NOT_APPLICABLE,
-    errors: partial.validationErrors || [],
-    warnings: partial.validationWarnings || [],
-  })
-  const status = partial.status || derivePandaStatus({
-    ok: Boolean(partial.ok),
+  const clarification = normalizeClarification(
+    partial.clarification || partial.data?.clarification || null,
+  )
+  const validation = normalizeValidation(partial)
+  const validationAccepted = isAcceptedValidationStatus(validation.status)
+  const clarificationRequired = Boolean(partial.clarificationRequired || clarification)
+  const effectiveOk = Boolean(partial.ok) && validationAccepted && !clarificationRequired
+
+  let status = derivePandaStatus({
+    ok: effectiveOk,
     source,
     fallbackUsed: Boolean(partial.fallbackUsed),
     validationStatus: validation.status,
+    clarificationRequired,
   })
+
+  // Caller-provided status is accepted only when it cannot weaken validation.
+  if (validationAccepted && !clarificationRequired && partial.status) {
+    status = partial.status
+  }
+  if (clarificationRequired) status = PANDA_STATUSES.CLARIFY
+  if (validation.status === PANDA_VALIDATION_STATUSES.REQUIRES_REVIEW) {
+    status = PANDA_STATUSES.PENDING_REVIEW
+  }
+  if (validation.status === PANDA_VALIDATION_STATUSES.REJECTED) {
+    status = PANDA_STATUSES.REJECTED
+  }
+
   const confidence = normalizePandaConfidence(partial.confidence)
   const confidenceBand = normalizePandaConfidenceBand(partial.confidence)
   const externalAiUsed = Boolean(partial.externalAiUsed)
   const aiProvider = normalizeAiProvider(partial.aiProvider || partial.provider)
-  const provider = externalAiUsed ? (partial.provider || aiProvider || PANDA_SOURCES.CLOUDFLARE_WORKERS_AI) : null
+  const provider = externalAiUsed
+    ? (partial.provider || aiProvider || PANDA_SOURCES.CLOUDFLARE_WORKERS_AI)
+    : null
   const model = externalAiUsed ? (partial.model || partial.aiModel || null) : null
 
+  const mustSuppressUntrustedPayload = UNTRUSTED_RESULT_SOURCES.has(source)
+    && !validationAccepted
+  const safePresentation = mustSuppressUntrustedPayload
+    ? blockedPresentation(validation.status)
+    : null
+
   return {
-    ok: Boolean(partial.ok),
+    ok: effectiveOk,
     mode,
     type,
     typeLabel: partial.typeLabel || getPandaTypeLabel(type),
@@ -104,26 +210,29 @@ export function createPandaAnswer(partial = {}) {
 
     confidence,
     confidenceBand,
-    title: partial.title || 'Hanyu Panda',
-    intro: partial.intro || '',
-    directAnswer: partial.directAnswer || '',
-    naturalChinese: partial.naturalChinese || '',
-    pinyin: partial.pinyin || '',
-    answer: partial.answer || '',
+    title: safePresentation?.title || partial.title || 'Hanyu Panda',
+    intro: safePresentation?.intro || partial.intro || '',
+    directAnswer: mustSuppressUntrustedPayload ? '' : partial.directAnswer || '',
+    naturalChinese: mustSuppressUntrustedPayload ? '' : partial.naturalChinese || '',
+    pinyin: mustSuppressUntrustedPayload ? '' : partial.pinyin || '',
+    answer: safePresentation?.answer || partial.answer || '',
 
-    explanation: asArray(partial.explanation),
-    vocabulary: asArray(partial.vocabulary),
-    examples: asArray(partial.examples).slice(0, 3),
-    tips: asArray(partial.tips).slice(0, 4),
-    followUp: partial.followUp || '',
-    cards: asArray(partial.cards),
-    dialogue: asArray(partial.dialogue),
-    relatedActions: asArray(partial.relatedActions),
+    explanation: mustSuppressUntrustedPayload ? [] : asArray(partial.explanation),
+    vocabulary: mustSuppressUntrustedPayload ? [] : asArray(partial.vocabulary),
+    examples: mustSuppressUntrustedPayload ? [] : asArray(partial.examples).slice(0, 3),
+    tips: mustSuppressUntrustedPayload ? [] : asArray(partial.tips).slice(0, 4),
+    followUp: mustSuppressUntrustedPayload ? '' : partial.followUp || '',
+    cards: mustSuppressUntrustedPayload ? [] : asArray(partial.cards),
+    dialogue: mustSuppressUntrustedPayload ? [] : asArray(partial.dialogue),
+    relatedActions: mustSuppressUntrustedPayload ? [] : asArray(partial.relatedActions),
 
-    data: partial.data || null,
+    clarification,
+    clarificationRequired,
+
+    data: mustSuppressUntrustedPayload ? null : partial.data || null,
     validation,
 
-    fallbackUsed: Boolean(partial.fallbackUsed),
+    fallbackUsed: Boolean(partial.fallbackUsed || mustSuppressUntrustedPayload),
     shouldLogGap: Boolean(partial.shouldLogGap),
     gapReason: partial.gapReason || null,
 
@@ -158,7 +267,7 @@ export function normalizePandaAnswer(answer = {}) {
     return createPandaAnswer({
       ok: false,
       type: 'fallback',
-      source: 'fallback',
+      source: PANDA_SOURCES.SAFE_FALLBACK,
       confidence: 'low',
       title: 'Hanyu Panda chưa thể trả lời',
       answer: 'Mình chưa có đủ dữ liệu chắc chắn để trả lời câu này.',
@@ -173,7 +282,7 @@ export function createEmptyAnswer(extra = {}) {
   return createPandaAnswer({
     ok: false,
     type: 'fallback',
-    source: 'fallback',
+    source: PANDA_SOURCES.SAFE_FALLBACK,
     confidence: 'low',
     fallbackUsed: true,
     ...extra,

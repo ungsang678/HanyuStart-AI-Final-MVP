@@ -18,7 +18,7 @@ const METRIC_LABELS = {
   users: 'Người dùng',
   publishedLessons: 'Bài học đã xuất bản',
   quizAttempts: 'Lượt làm quiz',
-  aiToday: 'Lượt Hanyu Panda hôm nay',
+  aiToday: 'Yêu cầu Hanyu Panda hôm nay',
   topics: 'Chủ đề',
   draftLessons: 'Bài học nháp',
   runtimeImages: 'Ảnh runtime',
@@ -61,6 +61,8 @@ function createDefaultDashboard() {
       activeUsersToday: 0,
       byAction: [],
       logs: [],
+      recentActivity: [],
+      productMetrics: { requests: 0, trusted: 0, validAiOutputs: 0 },
     },
     recentActivities: [],
     activityTrend7Days: [],
@@ -300,7 +302,7 @@ onMounted(loadDashboard)
       />
 
       <AdminBarChart
-        title="Lượt Hanyu Panda hôm nay"
+        title="Yêu cầu Hanyu Panda hôm nay"
         :items="aiUsageItems"
         empty-message="Chưa có log Hanyu Panda để hiển thị."
       />
@@ -312,7 +314,7 @@ onMounted(loadDashboard)
         title="Hoạt động 7 ngày gần nhất"
         :points="trendPoints"
         :series="[
-          { key: 'ai', label: 'Lượt Panda' },
+          { key: 'ai', label: 'Yêu cầu Panda' },
           { key: 'quiz', label: 'Lượt quiz' },
           { key: 'progress', label: 'Tiến độ học' },
         ]"

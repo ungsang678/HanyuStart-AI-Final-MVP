@@ -1,12 +1,15 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore'
 
 import { firestoreDb } from '../firebase/firebase-app'
@@ -15,13 +18,20 @@ import {
   getNotificationMessage,
   getNotificationTitle,
 } from '../../constants/admin-labels'
+import {
+  NOTIFICATION_ROLE_SCOPES,
+  createNotificationEventId,
+} from './notification-events'
+
+export {
+  LEARNER_NOTIFICATION_TYPES,
+  NOTIFICATION_ROLE_SCOPES,
+  createNotificationEventId,
+  createQuizProgressNotificationEvents,
+} from './notification-events'
 
 const notificationsCollectionName = 'notifications'
-
-export const NOTIFICATION_ROLE_SCOPES = {
-  USER: 'user',
-  ADMIN: 'admin',
-}
+const NOTIFICATION_BATCH_SIZE = 400
 
 function getNotificationsCollectionRef() {
   return collection(firestoreDb, notificationsCollectionName)
@@ -66,7 +76,12 @@ function normalizeNotificationSnapshot(snapshot) {
     createdAt: toIsoString(data.createdAt),
     readAt: toIsoString(data.readAt),
     deletedAt: toIsoString(data.deletedAt),
+    updatedAt: toIsoString(data.updatedAt),
     entityTitle: data.entityTitle || data.topicTitle || data.lessonTitle || data.imageTitle || '',
+    entityType: data.entityType || data.source?.entityType || null,
+    entityId: data.entityId || data.source?.entityId || null,
+    eventKey: data.eventKey || null,
+    recipientUid: data.recipientUid || recipientUserId,
     source: normalizeSource(data.source),
   }
 
@@ -88,13 +103,66 @@ function uniqueById(items) {
   return Array.from(byId.values())
 }
 
-async function getNotificationsByField(fieldName, uid) {
-  const notificationsQuery = query(
-    getNotificationsCollectionRef(),
+function chunkItems(items, chunkSize = NOTIFICATION_BATCH_SIZE) {
+  const chunks = []
+  for (let index = 0; index < items.length; index += chunkSize) {
+    chunks.push(items.slice(index, index + chunkSize))
+  }
+  return chunks
+}
+
+function createNotificationServiceError(code, message) {
+  const error = new Error(message)
+  error.code = code
+  return error
+}
+
+function createNotificationsQuery(fieldName, uid) {
+  const constraints = [
     where(fieldName, '==', uid),
+    where('isDeleted', '==', false),
+  ]
+
+  if (fieldName === 'userId') {
+    constraints.push(where('recipientUserId', '==', null))
+  }
+
+  return query(
+    getNotificationsCollectionRef(),
+    ...constraints,
   )
-  const snapshot = await getDocs(notificationsQuery)
+}
+
+async function getNotificationsByField(fieldName, uid) {
+  const snapshot = await getDocs(createNotificationsQuery(fieldName, uid))
   return snapshot.docs.map(normalizeNotificationSnapshot)
+}
+
+function createNotificationListResult({
+  recipientRows = [],
+  legacyRows = [],
+  roleScope = null,
+  unreadOnly = false,
+  limitCount = 20,
+} = {}) {
+  const allNotifications = sortByCreatedAtDesc(uniqueById([
+    ...recipientRows,
+    ...legacyRows,
+  ]))
+    .filter((notification) => !notification.isDeleted)
+    .filter((notification) => !roleScope || notification.roleScope === roleScope)
+
+  const unreadCount = allNotifications.filter((notification) => !notification.isRead).length
+  const visibleNotifications = unreadOnly
+    ? allNotifications.filter((notification) => !notification.isRead)
+    : allNotifications
+
+  return {
+    notifications: limitCount
+      ? visibleNotifications.slice(0, limitCount)
+      : visibleNotifications,
+    unreadCount,
+  }
 }
 
 export async function listMyNotifications({
@@ -105,20 +173,81 @@ export async function listMyNotifications({
 } = {}) {
   if (!uid) return []
 
-  try {
-    const [recipientRows, legacyRows] = await Promise.all([
-      getNotificationsByField('recipientUserId', uid),
-      getNotificationsByField('userId', uid),
-    ])
+  const [recipientRows, legacyRows] = await Promise.all([
+    getNotificationsByField('recipientUserId', uid),
+    getNotificationsByField('userId', uid),
+  ])
 
-    const filtered = sortByCreatedAtDesc(uniqueById([...recipientRows, ...legacyRows]))
-      .filter((notification) => !notification.isDeleted)
-      .filter((notification) => !roleScope || notification.roleScope === roleScope)
-      .filter((notification) => !unreadOnly || !notification.isRead)
+  return createNotificationListResult({
+    recipientRows,
+    legacyRows,
+    roleScope,
+    unreadOnly,
+    limitCount,
+  }).notifications
+}
 
-    return limitCount ? filtered.slice(0, limitCount) : filtered
-  } catch (error) {
-    throw new Error(normalizeNotificationError(error))
+/**
+ * Subscribe to learner/admin notifications in real time.
+ *
+ * Two listeners are required because old records used `userId` while current
+ * records use `recipientUserId`. Results are merged and de-duplicated before
+ * being delivered to the store. The callback receives the complete unread
+ * count even when the visible list is limited.
+ */
+export function subscribeToMyNotifications({
+  uid,
+  roleScope = null,
+  limitCount = 30,
+  onData,
+  onError,
+} = {}) {
+  if (!uid) {
+    onData?.({ notifications: [], unreadCount: 0 })
+    return () => {}
+  }
+
+  const rowsByField = new Map([
+    ['recipientUserId', []],
+    ['userId', []],
+  ])
+  const readyFields = new Set()
+  let closed = false
+  let errorDelivered = false
+
+  const publish = () => {
+    if (closed || readyFields.size < rowsByField.size) return
+
+    onData?.(createNotificationListResult({
+      recipientRows: rowsByField.get('recipientUserId'),
+      legacyRows: rowsByField.get('userId'),
+      roleScope,
+      unreadOnly: false,
+      limitCount,
+    }))
+  }
+
+  const handleError = (error) => {
+    if (closed || errorDelivered) return
+    errorDelivered = true
+    onError?.(error)
+  }
+
+  const unsubscribers = [...rowsByField.keys()].map((fieldName) => onSnapshot(
+    createNotificationsQuery(fieldName, uid),
+    (snapshot) => {
+      if (closed) return
+      rowsByField.set(fieldName, snapshot.docs.map(normalizeNotificationSnapshot))
+      readyFields.add(fieldName)
+      publish()
+    },
+    handleError,
+  ))
+
+  return () => {
+    if (closed) return
+    closed = true
+    for (const unsubscribe of unsubscribers) unsubscribe?.()
   }
 }
 
@@ -132,23 +261,37 @@ export async function getMyUnreadNotificationCount({ uid, roleScope = null } = {
   return notifications.length
 }
 
-async function findOwnedNotification({ uid, notificationId, roleScope = null }) {
-  if (!uid || !notificationId) return null
-
-  const notifications = await listMyNotifications({
-    uid,
-    roleScope,
-    limitCount: 0,
-  })
-
-  return notifications.find((notification) => notification.id === notificationId) || null
-}
-
+/**
+ * FIX NOTIFICATION MUTATION ACCESS:
+ * Read exactly one document before a mutation instead of re-querying the
+ * complete notification collection. Firestore Rules remain the final
+ * authorization layer; this check only gives the UI a deterministic error.
+ */
 async function assertCanAccessNotification({ uid, notificationId, roleScope = null }) {
-  const notification = await findOwnedNotification({ uid, notificationId, roleScope })
+  if (!uid || !notificationId) {
+    throw createNotificationServiceError(
+      'notification_missing_context',
+      'Missing notification owner or id.',
+    )
+  }
 
-  if (!notification) {
-    throw new Error('Không có quyền thao tác thông báo này.')
+  const snapshot = await getDoc(getNotificationRef(notificationId))
+  if (!snapshot.exists()) {
+    throw createNotificationServiceError(
+      'notification_not_found',
+      'Không tìm thấy thông báo này.',
+    )
+  }
+
+  const notification = normalizeNotificationSnapshot(snapshot)
+  const sameRecipient = notification.recipientUserId === uid
+  const sameScope = !roleScope || notification.roleScope === roleScope
+
+  if (!sameRecipient || !sameScope || notification.isDeleted) {
+    throw createNotificationServiceError(
+      'notification_access_denied',
+      'Không có quyền thao tác thông báo này.',
+    )
   }
 
   return notification
@@ -158,6 +301,7 @@ async function updateNotificationAsRead(notificationId) {
   await updateDoc(getNotificationRef(notificationId), {
     isRead: true,
     readAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   })
   return { id: notificationId, isRead: true }
 }
@@ -166,46 +310,61 @@ async function updateNotificationAsDeleted(notificationId) {
   await updateDoc(getNotificationRef(notificationId), {
     isDeleted: true,
     deletedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   })
   return { id: notificationId, isDeleted: true }
 }
 
 export async function markNotificationAsRead({ uid, notificationId, roleScope = null }) {
-  if (!uid || !notificationId) throw new Error('Missing notification owner or id.')
-
-  try {
-    await assertCanAccessNotification({ uid, notificationId, roleScope })
-    return updateNotificationAsRead(notificationId)
-  } catch (error) {
-    throw new Error(normalizeNotificationError(error))
-  }
+  await assertCanAccessNotification({ uid, notificationId, roleScope })
+  return updateNotificationAsRead(notificationId)
 }
 
+/**
+ * FIX NOTIFICATION MARK-ALL CONSISTENCY:
+ * Use Firestore batches instead of Promise.all. A normal notification list is
+ * committed atomically; very large lists are committed in safe chunks below
+ * Firestore's 500-write batch limit.
+ */
 export async function markAllNotificationsAsRead({ uid, roleScope = null } = {}) {
-  const notifications = await listMyNotifications({ uid, roleScope, unreadOnly: true, limitCount: 0 })
+  const notifications = await listMyNotifications({
+    uid,
+    roleScope,
+    unreadOnly: true,
+    limitCount: 0,
+  })
 
-  await Promise.all(notifications.map((notification) => updateNotificationAsRead(notification.id)))
+  for (const chunk of chunkItems(notifications)) {
+    const batch = writeBatch(firestoreDb)
+
+    for (const notification of chunk) {
+      batch.update(getNotificationRef(notification.id), {
+        isRead: true,
+        readAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    }
+
+    await batch.commit()
+  }
 
   return notifications.length
 }
 
 export async function softDeleteNotification({ uid, notificationId, roleScope = null }) {
-  if (!uid || !notificationId) throw new Error('Missing notification owner or id.')
-
-  try {
-    await assertCanAccessNotification({ uid, notificationId, roleScope })
-    return updateNotificationAsDeleted(notificationId)
-  } catch (error) {
-    throw new Error(normalizeNotificationError(error))
-  }
+  await assertCanAccessNotification({ uid, notificationId, roleScope })
+  return updateNotificationAsDeleted(notificationId)
 }
 
 function buildNotificationPayload(data, roleScope) {
   const recipientUserId = data.recipientUserId || data.userId
   if (!recipientUserId) throw new Error('Missing notification recipient.')
 
-  const notificationRef = data.id
-    ? getNotificationRef(data.id)
+  const source = normalizeSource(data.source)
+  const eventKey = data.eventKey || null
+  const notificationId = data.id || (eventKey ? createNotificationEventId(eventKey) : null)
+  const notificationRef = notificationId
+    ? getNotificationRef(notificationId)
     : doc(getNotificationsCollectionRef())
 
   return {
@@ -214,33 +373,46 @@ function buildNotificationPayload(data, roleScope) {
       id: notificationRef.id,
       recipientUserId,
       userId: recipientUserId,
+      recipientUid: recipientUserId,
       roleScope,
       type: data.type || 'system',
       title: data.title || 'Thông báo',
       message: data.message || '',
       entityTitle: data.entityTitle || data.topicTitle || data.lessonTitle || data.imageTitle || data.titleVi || null,
+      entityType: data.entityType || source.entityType || null,
+      entityId: data.entityId || source.entityId || null,
+      eventKey,
       targetRoute: data.targetRoute || null,
       isRead: false,
       isDeleted: false,
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
       readAt: null,
       deletedAt: null,
-      source: normalizeSource(data.source),
+      source,
     },
   }
 }
 
+export function writeNotificationEventInTransaction(transaction, data) {
+  const payload = buildNotificationPayload(
+    data,
+    data.roleScope || NOTIFICATION_ROLE_SCOPES.USER,
+  )
+  transaction.set(payload.ref, payload.data)
+  return normalizeNotificationSnapshot({
+    id: payload.ref.id,
+    data: () => payload.data,
+  })
+}
+
 async function createNotification(data, roleScope) {
-  try {
-    const payload = buildNotificationPayload(data, roleScope)
-    await setDoc(payload.ref, payload.data)
-    return normalizeNotificationSnapshot({
-      id: payload.ref.id,
-      data: () => payload.data,
-    })
-  } catch (error) {
-    throw new Error(normalizeNotificationError(error))
-  }
+  const payload = buildNotificationPayload(data, roleScope)
+  await setDoc(payload.ref, payload.data)
+  return normalizeNotificationSnapshot({
+    id: payload.ref.id,
+    data: () => payload.data,
+  })
 }
 
 export function createUserNotification(data) {
@@ -255,14 +427,30 @@ export function createSystemNotification(data) {
   return createNotification(data, data.roleScope || NOTIFICATION_ROLE_SCOPES.USER)
 }
 
-export function normalizeNotificationError(error) {
-  if (error?.code === 'permission-denied') {
-    return 'Không tải được thông báo. Vui lòng thử lại.'
+const notificationOperationMessages = Object.freeze({
+  load: 'Không tải được thông báo. Vui lòng thử lại.',
+  count: 'Không cập nhật được số thông báo chưa đọc.',
+  read: 'Chưa đánh dấu được thông báo. Vui lòng thử lại.',
+  markAll: 'Chưa đánh dấu tất cả thông báo. Vui lòng thử lại.',
+  delete: 'Chưa xóa được thông báo. Vui lòng thử lại.',
+  create: 'Không tạo được thông báo. Vui lòng thử lại.',
+  generic: 'Không thể xử lý thông báo lúc này.',
+})
+
+/**
+ * FIX NOTIFICATION ERROR CONTEXT:
+ * Map a Firestore/service error to the operation the user actually performed.
+ * A failed read/delete must never be mislabeled as a list-loading failure.
+ */
+export function normalizeNotificationError(error, operation = 'generic') {
+  if (error?.code === 'notification_not_found') {
+    return 'Không tìm thấy thông báo này.'
   }
 
-  if (error?.code === 'unavailable' || error?.code === 'auth/network-request-failed') {
-    return 'Không tải được thông báo. Vui lòng thử lại.'
+  if (error?.code === 'notification_access_denied') {
+    return 'Bạn không có quyền thao tác thông báo này.'
   }
 
-  return error?.message || 'Không thể xử lý thông báo lúc này.'
+  return notificationOperationMessages[operation]
+    || notificationOperationMessages.generic
 }

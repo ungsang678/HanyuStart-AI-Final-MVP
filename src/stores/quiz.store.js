@@ -7,6 +7,7 @@ import {
 } from '../services/firestore/quiz-service'
 import { normalizeLearningError } from '../services/firestore/learning-normalizers'
 import { useProgressStore } from './progress.store'
+import { useNotificationStore } from './notification.store'
 
 function upsertById(items, item) {
   const nextItems = items.filter((existingItem) => existingItem.id !== item.id)
@@ -85,6 +86,15 @@ export const useQuizStore = defineStore('quiz', {
 
         const progressStore = useProgressStore()
         progressStore.applyProgress(progress)
+
+        // The transaction may create learner notifications (lesson completed or
+        // a new personal best). Start a one-shot reconciliation immediately so
+        // the badge updates while the realtime listener confirms the same data.
+        const notificationStore = useNotificationStore()
+        void notificationStore.syncNow({
+          uid: payload.uid,
+          roleScope: 'user',
+        })
 
         return attempt
       } catch (error) {

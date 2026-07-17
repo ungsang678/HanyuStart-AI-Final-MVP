@@ -9,6 +9,7 @@ import {
   QUESTION_USAGE,
 } from '../src/constants/learning.js'
 import { COLLECTIONS } from '../src/services/firestore/firestore-paths.js'
+import { buildOfficialVocabularyLookupKeys } from '../src/services/ai/hanyu-panda/knowledge/firestore-knowledge-service.js'
 import { handleSeedScriptError, initializeFirebaseAdmin } from './firebase-admin-init.mjs'
 
 const QT = QUESTION_TYPES
@@ -993,7 +994,8 @@ function addTimestamps(item, FieldValue) {
   }
 }
 
-function toVocabularyDocument(item, FieldValue) {
+function toVocabularyDocument(item, FieldValue, lessonStatus = LEARNING_STATUSES.PUBLISHED) {
+  const lookup = buildOfficialVocabularyLookupKeys(item)
   return addTimestamps(
     {
       id: item.id,
@@ -1003,6 +1005,15 @@ function toVocabularyDocument(item, FieldValue) {
       meaningVi: item.meaningVi,
       displayText: `${item.hanzi} · ${item.pinyin}`,
       wordType: item.wordType,
+      aliasesVi: lookup.viAccentedKeys,
+      aliasesNoTone: lookup.viNoToneKeys,
+      viAccentedKeys: lookup.viAccentedKeys,
+      viNoToneKeys: lookup.viNoToneKeys,
+      zhKeys: lookup.zhKeys,
+      pinyinKeys: lookup.pinyinKeys,
+      lookupKeys: lookup.lookupKeys,
+      normalizationVersion: 2,
+      lessonStatus,
       sortOrder: item.sortOrder,
       examples: item.examples,
       imageSource: noneImage(item.meaningVi),
@@ -1082,7 +1093,9 @@ function buildLessonDocuments(lesson, FieldValue) {
 
   return {
     lessonDocument: addTimestamps(lessonDocument, FieldValue),
-    vocabularies: vocabularies.map((item) => toVocabularyDocument(item, FieldValue)),
+    vocabularies: vocabularies.map((item) => (
+      toVocabularyDocument(item, FieldValue, lessonDocument.status)
+    )),
     sentencePatterns: sentencePatterns.map((item) => toSentencePatternDocument(item, FieldValue)),
     dialogues: dialogues.map((item) => toDialogueDocument(item, FieldValue)),
     practiceQuestions: practiceQuestions.map((item) => toPracticeQuestionDocument(item, FieldValue)),

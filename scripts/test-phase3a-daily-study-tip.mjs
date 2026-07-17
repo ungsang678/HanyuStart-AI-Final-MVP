@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import { requestDailyStudyTip } from '../src/services/ai/hanyu-panda/providers/ai-study-tip-provider.js'
@@ -44,13 +44,13 @@ assert.equal(JSON.stringify(learningData), snapshot, 'fact computation never mut
 const fallback = buildDeterministicStudyTip(recommendation)
 assert.equal(fallback.meta.externalAiUsed, false)
 assert.equal(fallback.data.targetId, recommendation.allowedAction.targetId)
-assert.match(fallback.data.tipVi, /2 câu cần củng cố/)
+assert.match(fallback.data.tipVi, /Panda đề xuất luyện lại bài/u)
 
 const malicious = {
   ok: true,
   action: 'generate_daily_study_tip',
   data: {
-    title: 'Mẹo học hôm nay',
+    title: 'Gợi ý của Hanyu Panda',
     tipVi: 'Bạn có 2 câu cần củng cố trong bài Gia đình của tôi.',
     reasonVi: 'Hãy luyện lại hôm nay.',
     actionLabel: 'Xem tiến độ',
@@ -73,7 +73,7 @@ let calls = 0
 const validRemote = {
   ...invented,
   data: {
-    title: 'Mẹo học hôm nay',
+    title: 'Gợi ý của Hanyu Panda',
     tipVi: 'Bạn có 2 câu cần củng cố trong bài Gia đình của tôi.',
     reasonVi: 'Hãy luyện lại hôm nay trước khi làm Quiz.',
     actionLabel: 'Bắt đầu luyện tập',
@@ -101,6 +101,71 @@ assert.equal(first.telemetry.action, 'daily_study_tip')
 assert.equal(first.telemetry.externalAiUsed, true)
 assert.equal(repeated.cacheHit, true)
 assert.equal(calls, 1, 'same user/date/facts calls Worker once')
+
+const workerFallbackRemote = {
+  ok: true,
+  status: 'fallback',
+  fallbackUsed: true,
+  action: 'generate_daily_study_tip',
+  source: 'deterministic_fallback',
+  provider: 'cloudflare_workers_ai',
+  externalAiUsed: true,
+  model: '@cf/qwen/qwen3-30b-a3b-fp8',
+  data: {
+    title: 'Gợi ý của Hanyu Panda',
+    tipVi: 'Hãy luyện lại bài “Gia đình của tôi”.',
+    reasonVi: 'Bài này còn nội dung cần củng cố trước khi học tiếp.',
+    actionLabel: 'Bắt đầu luyện tập',
+    actionType: recommendation.allowedAction.type,
+    targetId: recommendation.allowedAction.targetId,
+  },
+  validation: {
+    status: 'fallback',
+    errors: ['study_tip_invented_metric'],
+  },
+  meta: {
+    requestId: 'worker-fallback',
+    provider: 'cloudflare_workers_ai',
+    model: '@cf/qwen/qwen3-30b-a3b-fp8',
+    latencyMs: 12,
+  },
+}
+const workerFallbackValidation = validateDailyStudyTipResponse(
+  workerFallbackRemote,
+  recommendation,
+)
+assert.equal(workerFallbackValidation.accepted, true)
+assert.equal(workerFallbackValidation.isFallback, true)
+
+__test__.clearCache()
+let workerFallbackCalls = 0
+const workerFallbackFirst = await resolveDailyStudyTip({
+  uid: 'worker-fallback-user',
+  learningData,
+  now,
+  environment: 'development',
+  requestTip: async () => {
+    workerFallbackCalls += 1
+    return workerFallbackRemote
+  },
+})
+const workerFallbackRepeated = await resolveDailyStudyTip({
+  uid: 'worker-fallback-user',
+  learningData,
+  now,
+  environment: 'development',
+  requestTip: async () => {
+    workerFallbackCalls += 1
+    return workerFallbackRemote
+  },
+})
+assert.equal(workerFallbackFirst.source, 'deterministic_fallback')
+assert.equal(workerFallbackFirst.validation.status, 'fallback')
+assert.equal(workerFallbackFirst.telemetry.status, 'fallback')
+assert.equal(workerFallbackFirst.telemetry.externalAiUsed, true)
+assert.equal(workerFallbackFirst.telemetry.provider, 'cloudflare_workers_ai')
+assert.equal(workerFallbackRepeated.cacheHit, true)
+assert.equal(workerFallbackCalls, 1, 'accepted Worker fallback is cached and does not call AI twice')
 
 const changed = structuredClone(learningData)
 changed.masteryRows.push({ lessonId: 'lesson-my-family', questionId: 'q3', masteryStatus: 'weak' })
@@ -137,6 +202,9 @@ assert.equal(offline.validation.status, 'not_applicable')
 let outbound = null
 const providerResponse = await requestDailyStudyTip(recommendation, {
   configuredUrl: 'https://hanyu-panda-ai-proxy.hanyustart.workers.dev',
+  getCurrentUser: () => ({
+    getIdToken: async () => 'test-firebase-id-token',
+  }),
   fetchImpl: async (_url, options) => {
     outbound = JSON.parse(options.body)
     return new Response(JSON.stringify(validRemote), {
@@ -146,6 +214,7 @@ const providerResponse = await requestDailyStudyTip(recommendation, {
   },
 })
 assert.equal(providerResponse.ok, true)
+assert.ok(outbound)
 assert.deepEqual(Object.keys(outbound).sort(), ['action', 'allowedAction', 'facts', 'locale', 'requestId'])
 assert.equal(Object.prototype.hasOwnProperty.call(outbound, 'uid'), false)
 assert.equal(Object.prototype.hasOwnProperty.call(outbound, 'email'), false)
@@ -158,5 +227,50 @@ for (const path of [
   const source = readFileSync(path, 'utf8')
   assert.doesNotMatch(source, /aiVocabularyDrafts|recordPracticeAnswer|submitQuizAttempt|progress-service/)
 }
+
+
+const truncatedProviderResponse = await requestDailyStudyTip(recommendation, {
+  configuredUrl: 'https://hanyu-panda-ai-proxy.hanyustart.workers.dev',
+  getCurrentUser: () => ({
+    getIdToken: async () => 'test-firebase-id-token',
+  }),
+  fetchImpl: async () => new Response(JSON.stringify({
+    ok: false,
+    status: 'rejected',
+    error: 'invalid_study_tip_response',
+    validation: {
+      status: 'rejected',
+      errors: ['model_output_truncated'],
+    },
+    requestId: 'study-tip-truncated',
+    timing: { totalMs: 3500, modelMs: 3400 },
+  }), {
+    status: 422,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Request-ID': 'study-tip-truncated',
+    },
+  }),
+})
+assert.equal(truncatedProviderResponse.ok, false)
+assert.equal(truncatedProviderResponse.error, 'invalid_study_tip_response')
+assert.deepEqual(truncatedProviderResponse.validation.errors, ['model_output_truncated'])
+assert.equal(truncatedProviderResponse.meta.requestId, 'study-tip-truncated')
+
+__test__.clearCache()
+const truncatedFallback = await resolveDailyStudyTip({
+  uid: 'truncated-user',
+  learningData,
+  now,
+  environment: 'development',
+  requestTip: async () => truncatedProviderResponse,
+})
+assert.equal(truncatedFallback.meta.externalAiUsed, false)
+assert.equal(truncatedFallback.telemetry.status, 'fallback')
+assert.equal(truncatedFallback.validation.status, 'rejected')
+assert.ok(truncatedFallback.validation.errors.includes('invalid_response'))
+assert.ok(truncatedFallback.validation.errors.includes('provider_rejected'))
+assert.equal(truncatedFallback.data.targetId, recommendation.allowedAction.targetId)
+
 
 console.log('PASS test:phase3a-daily-study-tip')

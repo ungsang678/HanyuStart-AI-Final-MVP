@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
@@ -16,6 +16,21 @@ assert.equal(formatUnreadNotificationCount(99), '99')
 assert.equal(formatUnreadNotificationCount(100), '99+')
 assert.equal(resolveUnreadCountAfterRead(50, true), 49, '50 unread, loaded page marks 1 read => 49')
 assert.equal(resolveUnreadCountAfterRead(50, false), 50, 'read notification does not change unread total')
+
+const storeSource = readFileSync('src/stores/notification.store.js', 'utf8')
+const popoverSource = readFileSync('src/components/notifications/NotificationPopover.vue', 'utf8')
+const serviceSource = readFileSync('src/services/firestore/notification-service.js', 'utf8')
+assert.match(storeSource, /loadError:/u)
+assert.match(storeSource, /mutationError:/u)
+assert.match(storeSource, /return \{ ok: false, error: this\.mutationError \}/u)
+assert.match(popoverSource, /mutationError/u)
+assert.match(popoverSource, /v-if="notifications\.length > 0"/u)
+assert.match(serviceSource, /writeBatch/u)
+assert.match(serviceSource, /getDoc\(getNotificationRef\(notificationId\)\)/u)
+assert.match(serviceSource, /subscribeToMyNotifications/u)
+assert.match(serviceSource, /onSnapshot/u)
+assert.match(storeSource, /startRealtimeSubscription/u)
+assert.match(storeSource, /async syncNow/u)
 
 const harness = String.raw`<!doctype html>
 <html>
@@ -58,6 +73,14 @@ const harness = String.raw`<!doctype html>
                 roleScope: 'user',
               }))
               store.unreadCount = 50
+              await nextTick()
+            },
+            async setMutationError(value) {
+              store.mutationError = value
+              await nextTick()
+            },
+            async setLoadError(value) {
+              store.loadError = value
               await nextTick()
             },
           }
@@ -138,14 +161,45 @@ async function runBrowserAssertions(baseUrl) {
     await page.keyboard.press('Space')
     await page.waitForSelector('.notification-popover')
     assert.equal(await trigger.getAttribute('aria-expanded'), 'true')
-    const box = await page.locator('.notification-popover').boundingBox()
+    const popover = page.locator('.notification-popover')
+    const box = await popover.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= 390, 'mobile popover is not cut horizontally')
+    assert.equal(
+      await popover.evaluate((element) => element.parentElement?.classList.contains('notification-bell__portal')),
+      true,
+      'popover is teleported outside the sticky topbar stacking context',
+    )
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      true,
+      'popover does not create a horizontal layout strip',
+    )
     await page.keyboard.press('Escape')
     await page.waitForSelector('.notification-popover', { state: 'detached' })
     assert.equal(await trigger.evaluate((element) => document.activeElement === element), true, 'Escape restores trigger focus')
 
     await trigger.click()
     await page.waitForSelector('.notification-popover')
+
+    // FIX REGRESSION: a failed mark-read/delete keeps existing rows visible.
+    await page.evaluate(async () => {
+      await window.__notificationTest.seedRows(3)
+      await window.__notificationTest.setMutationError(
+        'Chưa đánh dấu được thông báo. Vui lòng thử lại.',
+      )
+    })
+    assert.equal(await page.locator('.notification-item').count(), 3)
+    assert.match(
+      await page.locator('.notification-popover__alert').first().innerText(),
+      /Chưa đánh dấu được thông báo/u,
+    )
+
+    await page.evaluate(async () => {
+      await window.__notificationTest.setMutationError('')
+      await window.__notificationTest.setLoadError('Không tải được thông báo. Vui lòng thử lại.')
+    })
+    assert.equal(await page.locator('.notification-item').count(), 3, 'refresh error preserves loaded rows')
+
     await page.locator('#outside-target').click()
     await page.waitForSelector('.notification-popover', { state: 'detached' })
 

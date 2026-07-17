@@ -88,9 +88,9 @@ async function handleSubmit() {
 
     feedback.value = {
       type: 'success',
-      message: 'Tài khoản đã được tạo.',
+      message: 'Tài khoản đã được tạo. Bạn có thể bắt đầu học ngay.',
     }
-    toast.success('Tài khoản đã được tạo', 'Hồ sơ học viên đã được tạo trong Firestore.')
+    toast.success('Tài khoản đã được tạo', 'Bạn có thể bắt đầu học ngay và xác minh email sau trong Hồ sơ.')
     await router.push(authStore.homeRouteByRole)
   } catch (error) {
     feedback.value = {

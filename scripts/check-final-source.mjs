@@ -83,21 +83,20 @@ assert(firebaseAiService.includes('parseStructuredAiAnswer'), 'firebase-ai-servi
 assert(firebaseAiService.includes('answer: parsedAnswer.answer'), 'firebase-ai-service.js does not return parsed structured answers.')
 
 const aiTutorStore = read('src/stores/ai-tutor.store.js')
-assert(aiTutorStore.includes('resetChatSession'), 'AI Tutor store is missing resetChatSession.')
-assert(aiTutorStore.includes('answer: result.answer'), 'AI Tutor store does not persist structured answers in messages.')
+assert(aiTutorStore.includes('requestPanda('), 'AI Tutor store is missing requestPanda runtime action.')
+assert(aiTutorStore.includes('pandaFirestoreAdapter'), 'AI Tutor store is missing the Firestore runtime adapter.')
+assert(aiTutorStore.includes('logPandaUsage'), 'AI Tutor store is missing Hanyu Panda telemetry wiring.')
 
 const aiTutorView = read('src/views/app/AiTutorView.vue')
 assert(!aiTutorView.includes('../../mocks/ai.mock'), 'AiTutorView still imports AI mock data.')
-assert(aiTutorView.includes('AiMessageBubble'), 'AiTutorView does not use AiMessageBubble.')
-assert(aiTutorView.includes('Chat mới'), 'AiTutorView is missing Chat mới action.')
+assert(aiTutorView.includes('PandaLookupPanel'), 'AiTutorView does not render PandaLookupPanel.')
+assert(aiTutorView.includes('PandaResultCard'), 'AiTutorView does not render PandaResultCard.')
+assert(aiTutorView.includes('PandaResultState'), 'AiTutorView does not render PandaResultState.')
 assert(!aiTutorView.includes('<p>{{ message.content }}</p>'), 'AiTutorView still renders raw message.content inline.')
 assert(!aiTutorView.includes('<h2>Gợi ý câu hỏi</h2>'), 'AiTutorView still renders the large suggestion card heading.')
 assert(!aiTutorView.includes('sample-suggestion-card'), 'AiTutorView still renders the large suggestion card.')
 assert(!aiTutorView.includes('provider thật'), 'AiTutorView still exposes provider debug text.')
 assert(!aiTutorView.includes('chưa gửi dữ liệu đến provider'), 'AiTutorView still exposes mock provider text.')
-
-const aiMessageBubble = read('src/components/ai/AiMessageBubble.vue')
-assert(aiMessageBubble.includes('AiStructuredAnswer'), 'AiMessageBubble does not render structured answers.')
 
 const adminDashboard = read('src/views/admin/AdminDashboardView.vue')
 assert(!adminDashboard.includes('../../mocks/admin.mock'), 'AdminDashboardView still imports admin mock data.')
@@ -107,17 +106,26 @@ const adminUsers = read('src/views/admin/AdminUsersView.vue')
 assert(!adminUsers.includes("row.role === 'admin' ? 'published'"), 'AdminUsersView still maps role to content status badge.')
 assert(!adminUsers.includes("row.emailVerified ? 'success' : 'draft'"), 'AdminUsersView still maps email verification to content status badge.')
 
+const adminAiUsage = read('src/views/admin/AdminAiUsageView.vue')
+assert(adminAiUsage.includes('useClientPagination'), 'AdminAiUsageView is missing client pagination state.')
+assert(adminAiUsage.includes('AdminMonitoringActivity'), 'AdminAiUsageView is missing the paginated activity panel.')
+
 for (const file of [
-  'src/views/admin/AdminAiUsageView.vue',
   'src/views/admin/AdminImagesView.vue',
   'src/views/admin/AdminLessonsView.vue',
   'src/views/admin/AdminTopicsView.vue',
-  'src/views/admin/AdminUsersView.vue',
 ]) {
   const content = read(file)
   assert(content.includes('AdminPagination'), `${file} is missing AdminPagination.`)
   assert(content.includes('useClientPagination'), `${file} is missing useClientPagination.`)
 }
+
+const adminUsersView = read('src/views/admin/AdminUsersView.vue')
+assert(adminUsersView.includes('AdminPagination'), 'AdminUsersView is missing AdminPagination.')
+assert(
+  adminUsersView.includes('cursorStack') && adminUsersView.includes('nextCursor'),
+  'AdminUsersView is missing cursor-based server pagination.',
+)
 
 const firestoreIndexes = readJson('firestore.indexes.json')
 const compositeIndexes = firestoreIndexes.indexes || []
@@ -175,8 +183,8 @@ assert(
 const userAvatarRules = databaseRules.rules?.userAvatars?.$uid?.$avatarId || {}
 assert(
   userAvatarRules['.write']?.includes('auth.uid === $uid')
-    && userAvatarRules['.write']?.includes("auth.token.status === 'active'"),
-  'database.rules.json does not scope user avatar writes to the active owner.',
+    && userAvatarRules['.write']?.includes("auth.token.status === null || auth.token.status === 'active'"),
+  'database.rules.json does not scope avatar writes to the owner while supporting users without custom claims.',
 )
 assert(
   userAvatarRules['.write']?.includes("newData.child('meta/ownerUid').val() === data.child('meta/ownerUid').val()"),

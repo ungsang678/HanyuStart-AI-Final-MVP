@@ -1,4 +1,4 @@
-import { get, push, ref, set } from 'firebase/database'
+import { get, push, ref, remove, set } from 'firebase/database'
 
 import { ASSETS } from '../../constants/assets'
 import { firebaseAuth, realtimeDb } from '../firebase/firebase-app'
@@ -205,7 +205,9 @@ async function writeRuntimeImageRecord(imageId, record) {
 }
 
 async function deleteRuntimeImageRecord(imageId) {
-  await set(imageRecordRef(imageId), null)
+  // FIX RTDB IMAGE DELETE: use Firebase's explicit delete operation instead of
+  // overloading set(..., null). This keeps intent clear in logs and debugging.
+  await remove(imageRecordRef(imageId))
 }
 
 async function updateStoredRuntimeImageMeta(imageId, mutator) {
@@ -383,6 +385,20 @@ export async function deleteRuntimeImage(imageId) {
   if (!imageId) throw new Error('Missing image id.')
 
   try {
+    const record = await getRuntimeImageRecord(imageId)
+    if (!record) throw new Error('Image does not exist.')
+
+    assertCmsImageMeta(record.meta, imageId)
+
+    /**
+     * FIX SAFE IMAGE DELETE:
+     * Chỉ xóa vĩnh viễn ảnh đã được lưu trữ. Quy trình hai bước giúp tránh
+     * xóa nhầm ảnh đang hoạt động và đồng bộ với UI quản trị.
+     */
+    if (record.meta.status !== 'archived') {
+      throw new Error('Ảnh phải được lưu trữ trước khi xóa vĩnh viễn.')
+    }
+
     await deleteRuntimeImageRecord(imageId)
     return imageId
   } catch (error) {
