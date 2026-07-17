@@ -94,7 +94,7 @@ if (imageUsageService.includes('getUserAvatarUsages')) {
 for (const expected of [
   '"userAvatars"',
   "auth.uid === $uid",
-  "auth.token.status === 'active'",
+  "auth.token.status === null || auth.token.status === 'active'",
   "newData.child('meta/ownerUid').val() === data.child('meta/ownerUid').val()",
 ]) {
   if (!databaseRules.includes(expected)) failures.push(`database.rules.json is missing ${expected}.`)

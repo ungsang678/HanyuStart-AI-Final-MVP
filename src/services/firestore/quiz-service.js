@@ -15,6 +15,10 @@ import { firestoreDb } from '../firebase/firebase-app'
 import { COLLECTIONS } from './firestore-paths'
 import { normalizeLearningError } from './learning-normalizers'
 import {
+  createQuizProgressNotificationEvents,
+  writeNotificationEventInTransaction,
+} from './notification-service'
+import {
   getUserLessonProgressRef,
   normalizeProgressSnapshot,
   PROGRESS_STATUSES,
@@ -189,6 +193,16 @@ export async function submitQuizAttempt({
           lastPracticedAt: null,
           createdAt: serverTimestamp(),
         })
+      }
+
+      for (const notificationEvent of createQuizProgressNotificationEvents({
+        uid,
+        lesson,
+        attemptId,
+        score: evaluation.score,
+        existingProgress,
+      })) {
+        writeNotificationEventInTransaction(transaction, notificationEvent)
       }
 
       return {

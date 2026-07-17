@@ -11,6 +11,7 @@ import AppButton from '../../components/ui/AppButton.vue'
 import { ASSETS } from '../../constants/assets'
 import { QUESTION_USAGE } from '../../constants/learning'
 import { createQuizSubmissionId } from '../../services/firestore/quiz-service'
+import { createQuizSessionQuestions } from '../../services/learning/quiz-session-randomizer'
 import { useAuthStore } from '../../stores/auth.store'
 import { useLearningStore } from '../../stores/learning.store'
 import { useQuizStore } from '../../stores/quiz.store'
@@ -30,11 +31,15 @@ const submissionId = ref('')
 const detail = computed(() => learningStore.currentLessonDetail)
 const lesson = computed(() => detail.value?.lesson || null)
 const quizQuestions = computed(() => (detail.value?.practiceQuestions || []).filter((question) => question.usage.includes(QUESTION_USAGE.QUIZ)))
+const sessionQuizQuestions = computed(() => createQuizSessionQuestions(
+  quizQuestions.value,
+  submissionId.value,
+))
 const quiz = computed(() => ({
   id: lesson.value ? `quiz-${lesson.value.id}` : 'quiz-current-lesson',
   title: lesson.value ? `Quiz: ${lesson.value.titleVi}` : 'Quiz',
   timeLimitMinutes: Math.max(5, quizQuestions.value.length * 2),
-  questions: quizQuestions.value,
+  questions: sessionQuizQuestions.value,
 }))
 const currentQuestion = computed(() => quiz.value.questions[currentIndex.value])
 const selectedAnswer = computed(() => currentQuestion.value ? answers.value[currentQuestion.value.id] || '' : '')
@@ -96,6 +101,8 @@ async function loadQuiz() {
   try {
     await learningStore.fetchLessonDetail(route.params.lessonId)
     submissionId.value = createQuizSubmissionId({ lessonId: route.params.lessonId })
+    answers.value = {}
+    currentIndex.value = 0
   } catch (error) {
     pageError.value = error.message
   }

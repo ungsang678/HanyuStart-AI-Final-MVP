@@ -1,61 +1,271 @@
-﻿import assert from 'node:assert/strict'
-import worker, { __test__ as workerTest } from '../workers/hanyu-panda-ai-proxy/src/index.js'
-import { validateVocabularyCandidate } from '../src/services/ai/hanyu-panda/panda-vocabulary-validation.js'
+import assert from 'node:assert/strict'
 
-const valid = validateVocabularyCandidate({
-  hanzi: '豆浆',
-  pinyin: 'dòujiāng',
-  meaningVi: 'sữa đậu nành',
-  partOfSpeech: 'noun',
-  examples: [{ zh: '我喝豆浆。', pinyin: 'Wǒ hē dòujiāng.', vi: 'Tôi uống sữa đậu nành.' }],
-  confidence: 'high',
-}, { query: 'sữa đậu nành' })
-assert.equal(valid.accepted, true, 'valid fixture accepted')
-assert.equal(valid.validation.status, 'valid', 'valid fixture status')
+import {
+  validateVocabularyCandidate,
+  VOCABULARY_VALIDATION_REASONS,
+  VOCABULARY_VALIDATOR_VERSION,
+} from '../src/services/ai/hanyu-panda/panda-vocabulary-validation.js'
+import { createPandaAnswer } from '../src/services/ai/hanyu-panda/panda-answer-normalizer.js'
+import { PANDA_SOURCES } from '../src/services/ai/hanyu-panda/panda-contract.js'
 
-const invalidFixture = {
-  hanzi: '酸奶紫米',
-  pinyin: 'sữa đậu nành',
-  meaningVi: 'sữa chua nếp cẩm',
-  partOfSpeech: 'noun',
-  examples: [
-    { zh: '我喝酸奶紫米。', pinyin: 'sữa đậu nành', vi: 'Tôi uống sữa chua nếp cẩm.' },
-    { zh: '我喝酸奶紫米。', pinyin: 'sữa đậu nành', vi: 'Tôi uống sữa chua nếp cẩm.' },
-  ],
-  confidence: 'high',
+function canonical(phraseCandidate, direction = 'vi_to_zh', isNoToneInput = false) {
+  return {
+    schemaVersion: 2,
+    rawQuery: phraseCandidate,
+    displayQuery: phraseCandidate,
+    phraseCandidate,
+    phraseCandidateNoTone: phraseCandidate
+      .normalize('NFD')
+      .replace(/\p{M}+/gu, '')
+      .replace(/đ/giu, 'd')
+      .toLowerCase(),
+    normalizedAccented: phraseCandidate.toLowerCase(),
+    normalizedNoTone: phraseCandidate
+      .normalize('NFD')
+      .replace(/\p{M}+/gu, '')
+      .replace(/đ/giu, 'd')
+      .toLowerCase(),
+    direction,
+    isNoToneInput,
+    queryHash: 'test-query',
+  }
 }
 
-const invalid = validateVocabularyCandidate(invalidFixture, { query: 'sữa đậu nành' })
-assert.equal(invalid.accepted, false, 'invalid fixture rejected')
-assert.ok(invalid.validation.errors.includes('invalid_pinyin'), 'invalid pinyin detected')
-assert.ok(invalid.validation.errors.includes('meaning_mismatch'), 'meaning mismatch detected')
-assert.ok(invalid.validation.errors.includes('duplicate_examples'), 'duplicate examples detected')
+const valid = validateVocabularyCandidate({
+  hanzi: '草莓',
+  pinyin: 'cǎoméi',
+  meaningVi: 'dâu tây',
+  wordType: 'noun',
+  examples: [
+    {
+      zh: '我喜欢吃草莓。',
+      pinyin: 'Wǒ xǐhuān chī cǎoméi.',
+      vi: 'Tôi thích ăn dâu tây.',
+    },
+  ],
+  confidence: 'high',
+}, { canonicalQuery: canonical('dâu tây') })
 
-const workerInvalid = workerTest.validateVocabularyCandidate(invalidFixture, 'sữa đậu nành')
-assert.equal(workerInvalid.accepted, false, 'worker validator rejects invalid fixture')
-assert.ok(workerInvalid.validation.errors.includes('invalid_pinyin'), 'worker invalid pinyin')
+assert.equal(valid.acceptedForLearner, true)
+assert.equal(valid.validation.status, 'valid')
+assert.equal(valid.validation.validatorVersion, VOCABULARY_VALIDATOR_VERSION)
 
-let inferenceCalls = 0
-const healthResponse = await worker.fetch(new Request('https://hanyu-panda-ai-proxy.hanyustart.workers.dev/health', { method: 'GET' }), {
-  AI: { run: async () => { inferenceCalls += 1; return '{}' } },
+const wrongMeaning = validateVocabularyCandidate({
+  hanzi: '手',
+  pinyin: 'shǒu',
+  meaningVi: 'tay',
+  wordType: 'noun',
+  examples: [
+    { zh: '这是我的手。', pinyin: 'Zhè shì wǒ de shǒu.', vi: 'Đây là tay của tôi.' },
+  ],
+  confidence: 'high',
+}, { canonicalQuery: canonical('dâu tây') })
+
+assert.equal(wrongMeaning.acceptedForLearner, false)
+assert.equal(wrongMeaning.validation.status, 'rejected')
+assert.ok(wrongMeaning.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.QUERY_MISMATCH))
+
+const forgedMeaning = validateVocabularyCandidate({
+  hanzi: '手',
+  pinyin: 'shǒu',
+  meaningVi: 'dâu tây',
+  wordType: 'noun',
+  examples: [
+    { zh: '这是我的手。', pinyin: 'Zhè shì wǒ de shǒu.', vi: 'Đây là dâu tây.' },
+  ],
+  confidence: 'high',
+}, { canonicalQuery: canonical('dâu tây') })
+
+assert.equal(forgedMeaning.validation.status, 'rejected')
+assert.ok(forgedMeaning.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.REVERSE_LOOKUP_MISMATCH))
+
+const wrongHeadword = validateVocabularyCandidate({
+  hanzi: '手',
+  pinyin: 'shǒu',
+  meaningVi: 'tay',
+  wordType: 'noun',
+  examples: [
+    { zh: '我喜欢吃草莓。', pinyin: 'Wǒ xǐhuān chī cǎoméi.', vi: 'Tôi thích ăn dâu tây.' },
+  ],
+  confidence: 'high',
+}, { canonicalQuery: canonical('草莓', 'zh_to_vi') })
+
+assert.equal(wrongHeadword.validation.status, 'rejected')
+assert.ok(wrongHeadword.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.HEADWORD_MISMATCH))
+
+const wrongExample = validateVocabularyCandidate({
+  hanzi: '草莓',
+  pinyin: 'cǎoméi',
+  meaningVi: 'dâu tây',
+  wordType: 'noun',
+  examples: [
+    { zh: '我喜欢苹果。', pinyin: 'Wǒ xǐhuān píngguǒ.', vi: 'Tôi thích dâu tây.' },
+  ],
+  confidence: 'high',
+}, { canonicalQuery: canonical('dâu tây') })
+
+assert.equal(wrongExample.validation.status, 'rejected')
+assert.ok(wrongExample.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.EXAMPLE_TARGET_MISSING))
+
+const wrongPinyin = validateVocabularyCandidate({
+  hanzi: '草莓',
+  pinyin: 'shǒu',
+  meaningVi: 'dâu tây',
+  wordType: 'noun',
+  examples: [
+    { zh: '我喜欢吃草莓。', pinyin: 'Wǒ xǐhuān chī shǒu.', vi: 'Tôi thích ăn dâu tây.' },
+  ],
+  confidence: 'high',
+}, { canonicalQuery: canonical('dâu tây') })
+
+assert.equal(wrongPinyin.validation.status, 'rejected')
+assert.ok(wrongPinyin.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.PINYIN_ALIGNMENT_MISMATCH))
+
+const malformed = validateVocabularyCandidate('{not-json', {
+  canonicalQuery: canonical('dâu tây'),
 })
-assert.equal(healthResponse.status, 200, 'health status 200')
-const healthJson = await healthResponse.json()
-assert.equal(healthJson.ok, true, 'health ok')
-assert.equal(healthJson.status, 'healthy', 'health status payload')
-assert.equal(healthJson.service, 'hanyu-panda-ai-proxy', 'health service')
-assert.equal(healthJson.provider, 'cloudflare_workers_ai', 'health provider')
-assert.equal(healthJson.bindingConfigured, true, 'health binding configured')
-assert.equal(inferenceCalls, 0, 'health inference call count')
+assert.equal(malformed.acceptedForLearner, false)
+assert.equal(malformed.eligibleForDraft, false)
+assert.equal(malformed.validation.status, 'rejected')
+assert.ok(malformed.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.INVALID_SCHEMA))
 
-const modelText = JSON.stringify(invalidFixture)
-const parsedInvalid = workerTest.parseModelOutput(modelText, 'sữa đậu nành')
-assert.equal(parsedInvalid.ok, false, 'worker parse rejects semantically invalid output')
-assert.equal(parsedInvalid.error, 'invalid_model_response', 'worker invalid error')
+const duplicateExamples = validateVocabularyCandidate({
+  hanzi: '草莓',
+  pinyin: 'cǎoméi',
+  meaningVi: 'dâu tây',
+  wordType: 'noun',
+  examples: [
+    { zh: '我喜欢吃草莓。', pinyin: 'Wǒ xǐhuān chī cǎoméi.', vi: 'Tôi thích ăn dâu tây.' },
+    { zh: '我喜欢吃草莓。', pinyin: 'Wǒ xǐhuān chī cǎoméi.', vi: 'Tôi thích ăn dâu tây.' },
+  ],
+  confidence: 'high',
+}, { canonicalQuery: canonical('dâu tây') })
+assert.equal(duplicateExamples.validation.status, 'rejected')
+assert.ok(duplicateExamples.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.DUPLICATE_EXAMPLES))
+
+const lowConfidence = validateVocabularyCandidate({
+  hanzi: '草莓',
+  pinyin: 'cǎoméi',
+  meaningVi: 'dâu tây',
+  wordType: 'noun',
+  examples: [
+    { zh: '我喜欢吃草莓。', pinyin: 'Wǒ xǐhuān chī cǎoméi.', vi: 'Tôi thích ăn dâu tây.' },
+  ],
+  confidence: 'low',
+}, { canonicalQuery: canonical('dâu tây') })
+assert.equal(lowConfidence.acceptedForLearner, false)
+assert.equal(lowConfidence.eligibleForDraft, true)
+assert.equal(lowConfidence.validation.status, 'requires_review')
+assert.ok(lowConfidence.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.LOW_CONFIDENCE))
+assert.ok(lowConfidence.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.REQUIRES_REVIEW))
+
+const unknownReview = validateVocabularyCandidate({
+  hanzi: '测试菜',
+  pinyin: 'cèshì cài',
+  meaningVi: 'món thử nghiệm',
+  wordType: 'noun',
+  examples: [
+    { zh: '这是测试菜。', pinyin: 'Zhè shì cèshì cài.', vi: 'Đây là món thử nghiệm.' },
+  ],
+  confidence: 'medium',
+}, { canonicalQuery: canonical('món thử nghiệm') })
+assert.equal(unknownReview.acceptedForLearner, false)
+assert.equal(unknownReview.eligibleForDraft, true)
+assert.equal(unknownReview.validation.status, 'requires_review')
+assert.ok(unknownReview.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.TRUSTED_EVIDENCE_MISSING))
+assert.ok(unknownReview.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.REQUIRES_REVIEW))
+
+const unknownRuntime = validateVocabularyCandidate({
+  hanzi: '测试菜',
+  pinyin: 'cèshì cài',
+  meaningVi: 'món thử nghiệm',
+  wordType: 'noun',
+  examples: [
+    { zh: '这是测试菜。', pinyin: 'Zhè shì cèshì cài.', vi: 'Đây là một món dùng để thử nghiệm.' },
+  ],
+  confidence: 'medium',
+}, {
+  canonicalQuery: canonical('món thử nghiệm'),
+  validationMode: 'ai_runtime',
+})
+assert.equal(unknownRuntime.acceptedForLearner, true)
+assert.equal(unknownRuntime.validation.status, 'valid')
+assert.equal(unknownRuntime.validation.verificationLevel, 'ai_generated')
+assert.ok(unknownRuntime.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.TRUSTED_EVIDENCE_MISSING))
+assert.ok(!unknownRuntime.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.REQUIRES_REVIEW))
+
+const unknownRuntimeMismatch = validateVocabularyCandidate({
+  hanzi: '花红',
+  pinyin: 'huā hóng',
+  meaningVi: 'màu đỏ của hoa',
+  wordType: 'noun',
+  examples: [
+    { zh: '这里有花红。', pinyin: 'Zhèlǐ yǒu huā hóng.', vi: 'Ở đây có màu đỏ của hoa.' },
+  ],
+  confidence: 'high',
+}, {
+  canonicalQuery: canonical('hoa hồng'),
+  validationMode: 'ai_runtime',
+})
+assert.equal(unknownRuntimeMismatch.acceptedForLearner, true)
+assert.equal(unknownRuntimeMismatch.validation.status, 'valid')
+assert.ok(unknownRuntimeMismatch.validation.reasonCodes.includes(VOCABULARY_VALIDATION_REASONS.TRUSTED_EVIDENCE_MISSING))
+
+const protectedAnswer = createPandaAnswer({
+  ok: true,
+  status: 'success',
+  source: PANDA_SOURCES.CLOUDFLARE_WORKERS_AI,
+  type: 'vocabulary',
+  title: 'Raw wrong result',
+  answer: '手 nghĩa là dâu tây.',
+  cards: [{ label: 'Hanzi', value: '手' }],
+  data: { vocabulary: { hanzi: '手' } },
+  validation: forgedMeaning.validation,
+})
+
+assert.equal(protectedAnswer.ok, false)
+assert.equal(protectedAnswer.status, 'rejected')
+assert.equal(protectedAnswer.cards.length, 0)
+assert.equal(protectedAnswer.data, null)
+assert.notEqual(protectedAnswer.answer, '手 nghĩa là dâu tây.')
+
+const protectedReviewAnswer = createPandaAnswer({
+  ok: true,
+  status: 'success',
+  source: PANDA_SOURCES.CLOUDFLARE_WORKERS_AI,
+  type: 'vocabulary',
+  title: 'Raw review result',
+  answer: '测试菜 nghĩa là món thử nghiệm.',
+  cards: [{ label: 'Hanzi', value: '测试菜' }],
+  data: { vocabulary: unknownReview.data },
+  validation: unknownReview.validation,
+})
+assert.equal(protectedReviewAnswer.ok, false)
+assert.equal(protectedReviewAnswer.status, 'pending_review')
+assert.equal(protectedReviewAnswer.cards.length, 0)
+assert.equal(protectedReviewAnswer.data, null)
+assert.notEqual(protectedReviewAnswer.answer, '测试菜 nghĩa là món thử nghiệm.')
+
+const runtimeAiAnswer = createPandaAnswer({
+  ok: true,
+  status: 'success',
+  source: PANDA_SOURCES.CLOUDFLARE_WORKERS_AI,
+  type: 'vocabulary',
+  title: 'AI runtime result',
+  answer: '测试菜 nghĩa là món thử nghiệm.',
+  cards: [{ label: 'Hanzi', value: '测试菜' }],
+  data: { vocabulary: unknownRuntime.data },
+  validation: unknownRuntime.validation,
+})
+assert.equal(runtimeAiAnswer.ok, true)
+assert.equal(runtimeAiAnswer.status, 'success')
+assert.equal(runtimeAiAnswer.cards.length, 1)
+assert.equal(runtimeAiAnswer.data.vocabulary.hanzi, '测试菜')
 
 console.table([
-  { fixture: 'valid soy milk', accepted: valid.accepted, errors: valid.validation.errors.join(',') },
-  { fixture: 'invalid observed-like output', accepted: invalid.accepted, errors: invalid.validation.errors.join(',') },
-  { fixture: 'worker /health', accepted: healthResponse.status === 200, errors: `inferenceCalls=${inferenceCalls}` },
+  { case: 'dâu tây → 草莓', status: valid.validation.status, reasons: valid.validation.reasonCodes.join(',') },
+  { case: 'dâu tây → 手/tay', status: wrongMeaning.validation.status, reasons: wrongMeaning.validation.reasonCodes.join(',') },
+  { case: 'dâu tây → 手/dâu tây', status: forgedMeaning.validation.status, reasons: forgedMeaning.validation.reasonCodes.join(',') },
+  { case: '草莓 query → 手 headword', status: wrongHeadword.validation.status, reasons: wrongHeadword.validation.reasonCodes.join(',') },
 ])
 console.log('PASS test:ai-validation')

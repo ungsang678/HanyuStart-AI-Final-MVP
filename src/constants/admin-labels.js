@@ -88,6 +88,9 @@ export const NOTIFICATION_TYPE_LABELS = Object.freeze({
   lesson_created: 'Bài học nháp đã được tạo',
   lesson_updated: 'Bài học đã được cập nhật',
   lesson_archived: 'Bài học đã được lưu trữ',
+  lesson_completed: 'Bài học đã hoàn thành',
+  quiz_personal_best: 'Kỷ lục Quiz mới',
+  panda_daily_recommendation: 'Gợi ý học hôm nay',
 
   ai_response: 'Hanyu Panda đã trả lời',
   ai_error: 'Hanyu Panda có cảnh báo',
@@ -299,6 +302,24 @@ function buildNotificationMessageByType(type, entityTitle = '') {
     return entityTitle
       ? `Bài học “${entityTitle}” đã được cập nhật.`
       : 'Một bài học đã được cập nhật.'
+  }
+
+  if (type === 'lesson_completed') {
+    return entityTitle
+      ? `Bạn đã hoàn thành bài học “${entityTitle}”.`
+      : 'Bạn đã hoàn thành một bài học.'
+  }
+
+  if (type === 'quiz_personal_best') {
+    return entityTitle
+      ? `Bạn vừa đạt điểm Quiz tốt nhất cho “${entityTitle}”.`
+      : 'Bạn vừa đạt điểm Quiz tốt nhất mới.'
+  }
+
+  if (type === 'panda_daily_recommendation') {
+    return entityTitle
+      ? `Hanyu Panda gợi ý bạn ôn “${entityTitle}” hôm nay.`
+      : 'Hanyu Panda đã tạo gợi ý học hôm nay.'
   }
 
   return ''

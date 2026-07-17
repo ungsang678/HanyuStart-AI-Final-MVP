@@ -5,59 +5,89 @@ node_modules/
 # Builds
 dist/
 dist-ssr/
-
-# Environment and credentials
-.env
-.env.local
-.env.*.local
-.env.seed.local
-serviceAccount*.json
-*firebase-adminsdk*.json
-firebase-service-account*.json
-*.service-account.json
-functions/.runtimeconfig.json
-
-# Local Firebase project selection
-.firebaserc
-!.firebaserc.example
-
-# Firebase and Cloudflare state
-.firebase/
-.wrangler/
-
-# Logs
-*.log
-logs/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-# Local tools and caches
-.kindsun-dev/
-.kindsun-project/
-.tmp-*/
-.phase3a-audit/
-.agents/
-.codex/
-
-# Test and browser artifacts
+coverage/
 playwright-report/
 test-results/
 blob-report/
 
-# Known temporary outputs
-hanyu-panda-test-output.json
+# Firebase local/cache/debug
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+database-debug.log*
+ui-debug.log*
 
-# OS and editors
+# Environment and secrets
+.env
+.env.local
+.env.*
+.env.*.local
+!.env.example
+!.env.seed.example
+serviceAccount*.json
+service-account*.json
+firebase-adminsdk*.json
+credentials*.json
+secret*.json
+private-key*.json
+functions/.runtimeconfig.json
+
+# Cloudflare local state
+.wrangler/
+
+# Local IDE and AI tools
+.vscode/
+.idea/
+.agents/
+.agent/
+.codex/
+.claude/
+.cursor/
+.continue/
+.kindsun-dev/
+
+# Temporary and generated files
+.cache/
+.vite/
+tmp/
+temp/
+artifacts/
+logs/
+hanyu-panda-test-output.json
+*.log
+*.tmp
+*.temp
+*.bak
+*.backup
+*.old
+*.swp
+*.swo
+*.zip
+*.rar
+*.7z
+*.tar
+*.tgz
+
+# Project audit / handoff folders
+_auth-admin-users-audit*/
+_auth-admin-users-supplement*/
+_lesson-editor-uiux-audit*/
+_realtime-dashboard-tip-audit*/
+_handoff*/
+_audit*/
+_backup*/
+_patch*/
+_tmp*/
+_temp*/
+*audit*/
+*backup*/
+*handoff-stage*/
+*supplement*/
+
+# Internal workspace metadata
+.kindsun-project
+
+# OS
 .DS_Store
 Thumbs.db
-.idea/
-.vscode/*
-!.vscode/extensions.json
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+desktop.ini

@@ -3,20 +3,23 @@ import { defineStore } from 'pinia'
 import { AUTH_ROUTES } from '../constants/auth'
 import { USER_ROLES, USER_STATUSES } from '../constants/roles'
 import {
+  applyEmailVerificationCode,
   getCurrentFirebaseUser,
   loginWithEmail,
   logout as firebaseLogout,
   normalizeAuthError,
+  recoverEmailWithCode,
   registerWithEmail,
   resendEmailVerification,
   resetPasswordWithCode,
   sendPasswordReset,
   subscribeToAuthState,
+  verifyResetCode,
 } from '../services/auth/auth-service'
 import {
   ensureUserProfile,
   getUserProfile,
-  syncUserEmailVerification,
+  syncUserAuthMetadata,
   updateUserProfile,
 } from '../services/firestore/user-service'
 
@@ -29,6 +32,7 @@ function serializeFirebaseUser(user) {
     displayName: user.displayName,
     emailVerified: Boolean(user.emailVerified),
     photoURL: user.photoURL,
+    authProvider: user.providerData?.[0]?.providerId || 'password',
   }
 }
 
@@ -38,6 +42,12 @@ function getDefaultProfileName(user) {
 
 function getStoreErrorMessage(error) {
   return normalizeAuthError(error)
+}
+
+function createStoreError(error) {
+  const wrappedError = new Error(getStoreErrorMessage(error))
+  if (error?.code) wrappedError.code = error.code
+  return wrappedError
 }
 
 export const useAuthStore = defineStore('auth', {
@@ -101,7 +111,7 @@ export const useAuthStore = defineStore('auth', {
       try {
         await firebaseLogout()
       } catch {
-        // Local state has already been cleared; remote sign-out can retry on the next action.
+        // Local state has already been cleared; remote sign-out can retry later.
       }
     },
 
@@ -124,21 +134,30 @@ export const useAuthStore = defineStore('auth', {
         email: firebaseUser.email,
         fullName: getDefaultProfileName(firebaseUser),
         emailVerified: firebaseUser.emailVerified,
+        authProvider: firebaseUser.providerData?.[0]?.providerId || 'password',
       })
 
       if (!profile?.uid) {
         throw new Error('Không tìm thấy hồ sơ học tập cho tài khoản hiện tại.')
       }
 
-      if (profile.emailVerified !== Boolean(firebaseUser.emailVerified)) {
+      const authProvider = firebaseUser.providerData?.[0]?.providerId || 'password'
+      if (
+        profile.emailVerified !== Boolean(firebaseUser.emailVerified)
+        || profile.authProvider !== authProvider
+      ) {
         try {
-          await syncUserEmailVerification(firebaseUser.uid, firebaseUser.emailVerified)
+          await syncUserAuthMetadata(firebaseUser.uid, {
+            emailVerified: firebaseUser.emailVerified,
+            authProvider,
+          })
           profile = {
             ...profile,
             emailVerified: Boolean(firebaseUser.emailVerified),
+            authProvider,
           }
         } catch {
-          // Firebase Auth remains the source of truth; Firestore sync can be retried later.
+          // Firebase Auth remains the source of truth; Firestore sync can retry later.
         }
       }
 
@@ -210,7 +229,6 @@ export const useAuthStore = defineStore('auth', {
     async register(payload) {
       this.isLoading = true
       this.clearError()
-
       this.isRegistering = true
 
       try {
@@ -219,8 +237,9 @@ export const useAuthStore = defineStore('auth', {
         return { firebaseUser: this.user, profile: this.profile }
       } catch (error) {
         this.clearAuthState()
-        this.error = getStoreErrorMessage(error)
-        throw new Error(this.error)
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
       } finally {
         this.isRegistering = false
         this.isLoading = false
@@ -237,8 +256,9 @@ export const useAuthStore = defineStore('auth', {
         return { firebaseUser: this.user, profile: this.profile }
       } catch (error) {
         this.clearAuthState()
-        this.error = getStoreErrorMessage(error)
-        throw new Error(this.error)
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
       } finally {
         this.isLoading = false
       }
@@ -252,8 +272,9 @@ export const useAuthStore = defineStore('auth', {
         await firebaseLogout()
         this.clearAuthState()
       } catch (error) {
-        this.error = getStoreErrorMessage(error)
-        throw new Error(this.error)
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
       } finally {
         this.isLoading = false
       }
@@ -264,10 +285,11 @@ export const useAuthStore = defineStore('auth', {
       this.clearError()
 
       try {
-        await sendPasswordReset(email)
+        return await sendPasswordReset(email)
       } catch (error) {
-        this.error = getStoreErrorMessage(error)
-        throw new Error(this.error)
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
       } finally {
         this.isLoading = false
       }
@@ -277,6 +299,18 @@ export const useAuthStore = defineStore('auth', {
       return this.forgotPassword(email)
     },
 
+    async validatePasswordResetCode(oobCode) {
+      this.clearError()
+
+      try {
+        return await verifyResetCode(oobCode)
+      } catch (error) {
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
+      }
+    },
+
     async resetPassword({ oobCode, password }) {
       this.isLoading = true
       this.clearError()
@@ -284,8 +318,9 @@ export const useAuthStore = defineStore('auth', {
       try {
         await resetPasswordWithCode({ oobCode, password })
       } catch (error) {
-        this.error = getStoreErrorMessage(error)
-        throw new Error(this.error)
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
       } finally {
         this.isLoading = false
       }
@@ -296,10 +331,49 @@ export const useAuthStore = defineStore('auth', {
       this.clearError()
 
       try {
-        await resendEmailVerification(getCurrentFirebaseUser())
+        return await resendEmailVerification(getCurrentFirebaseUser())
       } catch (error) {
-        this.error = getStoreErrorMessage(error)
-        throw new Error(this.error)
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
+      } finally {
+        this.isLoading = false
+      }
+    },
+
+    async applyVerificationCode(oobCode) {
+      this.isLoading = true
+      this.clearError()
+
+      try {
+        await applyEmailVerificationCode(oobCode)
+        if (getCurrentFirebaseUser()) {
+          await this.refreshCurrentUser()
+        }
+        return this.user
+      } catch (error) {
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
+      } finally {
+        this.isLoading = false
+      }
+    },
+
+    async recoverEmail(oobCode) {
+      this.isLoading = true
+      this.clearError()
+
+      try {
+        const result = await recoverEmailWithCode(oobCode)
+        if (getCurrentFirebaseUser()) {
+          await this.refreshCurrentUser()
+        }
+        return result
+      } catch (error) {
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
       } finally {
         this.isLoading = false
       }
@@ -319,8 +393,9 @@ export const useAuthStore = defineStore('auth', {
         }
         return this.profile
       } catch (error) {
-        this.error = getStoreErrorMessage(error)
-        throw new Error(this.error)
+        const storeError = createStoreError(error)
+        this.error = storeError.message
+        throw storeError
       } finally {
         this.isLoading = false
       }

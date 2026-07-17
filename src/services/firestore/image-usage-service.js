@@ -8,7 +8,7 @@ function sourceUsesImage(source, imageId) {
   return source?.type === 'rtdb' && source?.imageId === imageId
 }
 
-function usage(module, entityType, entityId, title, route, fieldPath) {
+function usage(module, entityType, entityId, title, route, fieldPath, imageId = null) {
   return {
     id: `${module}:${entityType}:${entityId}:${fieldPath}`,
     module,
@@ -19,7 +19,57 @@ function usage(module, entityType, entityId, title, route, fieldPath) {
     targetType: entityType,
     route,
     fieldPath,
+    imageId,
   }
+}
+
+function directRuntimeImageDependency({
+  source,
+  entityType,
+  entityId,
+  title,
+  route,
+  fieldPath,
+} = {}) {
+  if (source?.type !== 'rtdb' || !source?.imageId) return []
+
+  return [usage(
+    'admin_cms',
+    entityType,
+    entityId,
+    title,
+    route,
+    fieldPath,
+    source.imageId,
+  )]
+}
+
+/**
+ * FIX P0 - entity delete dependency:
+ * Topic/Lesson hard-delete không tự xóa ảnh runtime. Nếu document vẫn còn
+ * tham chiếu ảnh, UI phải yêu cầu admin gỡ reference trước để tránh tạo ảnh mồ côi
+ * và giữ quy trình xóa ảnh tập trung trong Thư viện hình ảnh.
+ */
+export function getTopicDeleteImageDependencies(topic = {}) {
+  return directRuntimeImageDependency({
+    source: topic.iconSource,
+    entityType: 'topic',
+    entityId: topic.id,
+    title: topic.titleVi || topic.id,
+    route: '/admin/topics',
+    fieldPath: 'iconSource',
+  })
+}
+
+export function getLessonDeleteImageDependencies(lesson = {}) {
+  return directRuntimeImageDependency({
+    source: lesson.coverImageSource,
+    entityType: 'lesson',
+    entityId: lesson.id,
+    title: lesson.titleVi || lesson.id,
+    route: `/admin/lessons/${lesson.id}/edit`,
+    fieldPath: 'coverImageSource',
+  })
 }
 
 export async function getTopicImageUsages(imageId) {
@@ -27,7 +77,15 @@ export async function getTopicImageUsages(imageId) {
   return snapshot.docs
     .map(normalizeTopicSnapshot)
     .filter((topic) => sourceUsesImage(topic.iconSource, imageId))
-    .map((topic) => usage('admin_cms', 'topic', topic.id, topic.titleVi, '/admin/topics', 'iconSource'))
+    .map((topic) => usage(
+      'admin_cms',
+      'topic',
+      topic.id,
+      topic.titleVi,
+      '/admin/topics',
+      'iconSource',
+      imageId,
+    ))
 }
 
 export async function getLessonImageUsages(imageId) {
@@ -35,7 +93,15 @@ export async function getLessonImageUsages(imageId) {
   return snapshot.docs
     .map(normalizeLessonSnapshot)
     .filter((lesson) => sourceUsesImage(lesson.coverImageSource, imageId))
-    .map((lesson) => usage('admin_cms', 'lesson', lesson.id, lesson.titleVi, `/admin/lessons/${lesson.id}/edit`, 'coverImageSource'))
+    .map((lesson) => usage(
+      'admin_cms',
+      'lesson',
+      lesson.id,
+      lesson.titleVi,
+      `/admin/lessons/${lesson.id}/edit`,
+      'coverImageSource',
+      imageId,
+    ))
 }
 
 export async function getVocabularyImageUsages(imageId) {
@@ -60,6 +126,7 @@ export async function getVocabularyImageUsages(imageId) {
           data.hanzi || vocabDoc.id,
           `/admin/lessons/${lessonDoc.id}/edit`,
           'vocabularies.imageSource',
+          imageId,
         ))
       }
     })
@@ -90,6 +157,7 @@ export async function getQuestionImageUsages(imageId) {
           data.promptVi || questionDoc.id,
           `/admin/lessons/${lessonDoc.id}/edit`,
           'practiceQuestions.imageSource',
+          imageId,
         ))
       }
     })

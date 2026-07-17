@@ -66,8 +66,34 @@ service cloud.firestore {
       return value is number && value >= 0;
     }
 
+    function isValidPreferredDailyStudyTime(value) {
+      return value == null || (value is int && value >= 5 && value <= 480);
+    }
+
     function isPublished() {
       return resource.data.status == 'published';
+    }
+
+    function topicPath(topicId) {
+      return /databases/$(database)/documents/topics/$(topicId);
+    }
+
+    function topicExists(topicId) {
+      return isString(topicId) && exists(topicPath(topicId));
+    }
+
+    function topicDoc(topicId) {
+      return get(topicPath(topicId));
+    }
+
+    function targetTopicCanReceiveLesson(topicId) {
+      return topicExists(topicId)
+        && topicDoc(topicId).data.status != 'archived';
+    }
+
+    function targetTopicIsPublished(topicId) {
+      return topicExists(topicId)
+        && topicDoc(topicId).data.status == 'published';
     }
 
     function parentLessonPath(lessonId) {
@@ -80,6 +106,11 @@ service cloud.firestore {
 
     function parentLessonDoc(lessonId) {
       return get(parentLessonPath(lessonId));
+    }
+
+    function parentLessonAllowsContentWrite(lessonId) {
+      return parentLessonExists(lessonId)
+        && parentLessonDoc(lessonId).data.status != 'archived';
     }
 
     function canReadPublishedLesson(lessonId) {
@@ -158,6 +189,9 @@ service cloud.firestore {
           'status',
           'avatarSource',
           'emailVerified',
+          'authProvider',
+          'verificationSyncedAt',
+          'lastLoginAt',
           'learningGoal',
           'preferredDailyStudyTime',
           'pronunciationConfidence',
@@ -179,6 +213,25 @@ service cloud.firestore {
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.role == 'user'
         && request.resource.data.status == 'active'
+        && request.resource.data.emailVerified == request.auth.token.email_verified
+        && (
+          !request.resource.data.keys().hasAny(['authProvider'])
+          || request.resource.data.authProvider == request.auth.token.firebase.sign_in_provider
+        )
+        && (
+          !request.resource.data.keys().hasAny(['verificationSyncedAt'])
+          || request.resource.data.verificationSyncedAt == request.time
+        )
+        && (
+          !request.resource.data.keys().hasAny(['lastLoginAt'])
+          || request.resource.data.lastLoginAt == null
+        )
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          !request.resource.data.keys().hasAny(['preferredDailyStudyTime'])
+          || isValidPreferredDailyStudyTime(request.resource.data.preferredDailyStudyTime)
+        )
         && isValidUserAvatarSource(uid, request.resource.data.avatarSource);
     }
 
@@ -191,11 +244,31 @@ service cloud.firestore {
           'preferredDailyStudyTime',
           'pronunciationConfidence',
           'emailVerified',
+          'authProvider',
+          'verificationSyncedAt',
+          'lastLoginAt',
           'updatedAt'
         ])
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['emailVerified'])
           || request.resource.data.emailVerified == request.auth.token.email_verified
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['authProvider'])
+          || request.resource.data.authProvider == request.auth.token.firebase.sign_in_provider
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['verificationSyncedAt'])
+          || request.resource.data.verificationSyncedAt == request.time
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastLoginAt'])
+          || request.resource.data.lastLoginAt == request.time
+        )
+        && request.resource.data.updatedAt == request.time
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['preferredDailyStudyTime'])
+          || isValidPreferredDailyStudyTime(request.resource.data.preferredDailyStudyTime)
         )
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['avatarSource'])
@@ -244,11 +317,11 @@ service cloud.firestore {
     }
 
     function isPandaSource(value) {
-      return value in ['official_firestore', 'bundled_knowledge', 'pending_draft', 'cloudflare_workers_ai', 'safe_fallback', 'none'];
+      return value in ['official', 'firestore_official', 'official_firestore', 'bundled_knowledge', 'pending_draft', 'cloudflare_workers_ai', 'clarification', 'safe_fallback', 'none'];
     }
 
     function isPandaStatus(value) {
-      return value in ['success', 'pending_review', 'fallback', 'rejected', 'timeout', 'rate_limited', 'offline', 'error'];
+      return value in ['success', 'requires_review', 'clarify', 'rejected', 'timeout', 'rate_limited', 'offline', 'unauthorized', 'forbidden', 'configuration_error'];
     }
 
     function isPandaValidationStatus(value) {
@@ -432,118 +505,116 @@ service cloud.firestore {
           || request.resource.data.rejectedExternalAiCount <= existingRejectedExternalAiCount() + 1
         );
     }
-    function validAiUsageLogCreate(uid, logId) {
+    function validAiUsageLogDocument(uid, logId) {
       return request.resource.data.keys().hasOnly([
-          'id',
-          'requestId',
-          'uid',
-          'engine',
-          'engineVersion',
-          'environment',
-          'mode',
-          'intent',
-          'status',
-          'source',
-          'externalAiUsed',
-          'provider',
-          'model',
-          'validationStatus',
-          'draftId',
-          'knowledgeGapId',
-          'latencyMs',
-          'errorCode',
-          'dateKey',
-          'createdAt',
-          'action',
-          'messagePreview',
-          'responsePreview',
-          'legacyStatus',
-          'pandaStatus',
-          'fallbackUsed',
-          'gapLogged',
-          'geminiUsed',
-          'aiProvider'
+          'requestId', 'uid', 'product', 'engine', 'environment', 'route',
+          'intent', 'direction', 'queryHash', 'canonicalKey', 'source', 'status',
+          'validationStatus', 'verificationLevel', 'externalAiUsed', 'provider',
+          'model', 'attempted', 'successful', 'rejected', 'failed',
+          'modelAttempted', 'attemptCount', 'retryUsed', 'cacheHit', 'cacheLayer',
+          'timeout', 'rateLimited', 'reasonCodes', 'warnings', 'totalMs',
+          'modelMs', 'validationMs', 'draftId', 'draftCreated',
+          'draftPersistenceAttempted', 'draftPersistenceFailed',
+          'draftPersistenceSkipped', 'draftPersistenceSkippedReason',
+          'draftPersistenceOperation', 'draftPersistenceErrorCode',
+          'draftPersistenceErrorMessage', 'knowledgeGapId', 'createdAt', 'updatedAt'
         ])
         && request.resource.data.keys().hasAll([
-          'id',
-          'requestId',
-          'uid',
-          'engine',
-          'engineVersion',
-          'environment',
-          'mode',
-          'intent',
-          'status',
-          'source',
-          'externalAiUsed',
-          'provider',
-          'model',
-          'validationStatus',
-          'draftId',
-          'knowledgeGapId',
-          'latencyMs',
-          'errorCode',
-          'dateKey',
-          'createdAt',
-          'action',
-          'messagePreview',
-          'responsePreview'
+          'requestId', 'uid', 'product', 'engine', 'environment', 'route',
+          'intent', 'direction', 'queryHash', 'canonicalKey', 'source', 'status',
+          'validationStatus', 'verificationLevel', 'externalAiUsed', 'provider',
+          'model', 'attempted', 'successful', 'rejected', 'failed',
+          'modelAttempted', 'attemptCount', 'retryUsed', 'cacheHit', 'cacheLayer',
+          'timeout', 'rateLimited', 'reasonCodes', 'warnings', 'totalMs',
+          'modelMs', 'validationMs', 'draftId', 'draftCreated',
+          'draftPersistenceAttempted', 'draftPersistenceFailed',
+          'draftPersistenceSkipped', 'draftPersistenceSkippedReason',
+          'draftPersistenceOperation', 'draftPersistenceErrorCode',
+          'draftPersistenceErrorMessage', 'knowledgeGapId', 'createdAt', 'updatedAt'
         ])
-        && request.resource.data.id == logId
+        && request.resource.data.requestId == logId
         && request.resource.data.uid == uid
-        && isLimitedString(request.resource.data.requestId, 120)
+        && request.resource.data.product == 'hanyu_panda'
+        // FIX P0: engine is the product/runtime; provider identifies Cloudflare.
         && request.resource.data.engine == 'hanyu_panda'
-        && isLimitedString(request.resource.data.engineVersion, 80)
         && isPandaEnvironment(request.resource.data.environment)
-        && isPandaMode(request.resource.data.mode)
         && isPandaIntent(request.resource.data.intent)
         && isPandaStatus(request.resource.data.status)
         && isPandaSource(request.resource.data.source)
+        && isNullableLimitedString(request.resource.data.route, 120)
+        && isNullableLimitedString(request.resource.data.direction, 40)
+        && isNullableLimitedString(request.resource.data.queryHash, 120)
+        && isNullableLimitedString(request.resource.data.canonicalKey, 240)
+        && request.resource.data.verificationLevel in ['trusted', 'ai_generated', null]
         && request.resource.data.externalAiUsed is bool
-        && (
-          (request.resource.data.externalAiUsed == false
-            && request.resource.data.provider == null
-            && request.resource.data.model == null)
-          || (request.resource.data.externalAiUsed == true
-            && request.resource.data.provider == 'cloudflare_workers_ai'
-            && isNullableLimitedString(request.resource.data.model, 160))
-        )
+        && request.resource.data.provider in ['cloudflare_workers_ai', null]
+        && (!request.resource.data.externalAiUsed || request.resource.data.provider == 'cloudflare_workers_ai')
+        && isNullableLimitedString(request.resource.data.model, 160)
+        && request.resource.data.attempted is bool
+        && request.resource.data.successful is bool
+        && request.resource.data.rejected is bool
+        && request.resource.data.failed is bool
+        && !(request.resource.data.successful && request.resource.data.rejected)
+        && !(request.resource.data.successful && request.resource.data.failed)
+        && !(request.resource.data.rejected && request.resource.data.failed)
+        && request.resource.data.modelAttempted is bool
+        && request.resource.data.attemptCount is number
+        && request.resource.data.attemptCount >= 0
+        && request.resource.data.attemptCount <= 2
+        && ((request.resource.data.modelAttempted && request.resource.data.attemptCount >= 1)
+          || (!request.resource.data.modelAttempted && request.resource.data.attemptCount == 0))
+        && request.resource.data.retryUsed is bool
+        && request.resource.data.retryUsed == (request.resource.data.attemptCount > 1)
+        && request.resource.data.cacheHit is bool
+        && isNullableLimitedString(request.resource.data.cacheLayer, 80)
+        && request.resource.data.timeout is bool
+        && request.resource.data.rateLimited is bool
         && isPandaValidationStatus(request.resource.data.validationStatus)
-        && isNullableLimitedString(request.resource.data.draftId, 140)
         && isNullableLimitedString(request.resource.data.knowledgeGapId, 140)
-        && request.resource.data.latencyMs is number
-        && request.resource.data.latencyMs >= 0
-        && isNullableLimitedString(request.resource.data.errorCode, 120)
-        && isDateKey(request.resource.data.dateKey)
+        && request.resource.data.totalMs is number
+        && request.resource.data.totalMs >= 0
+        && request.resource.data.modelMs is number
+        && request.resource.data.modelMs >= 0
+        && request.resource.data.validationMs is number
+        && request.resource.data.validationMs >= 0
+        && request.resource.data.reasonCodes is list
+        && request.resource.data.reasonCodes.size() <= 20
+        && request.resource.data.warnings is list
+        && request.resource.data.warnings.size() <= 20
+        && isNullableLimitedString(request.resource.data.draftId, 160)
+        && request.resource.data.draftCreated is bool
+        && request.resource.data.draftPersistenceAttempted is bool
+        && request.resource.data.draftPersistenceFailed is bool
+        && request.resource.data.draftPersistenceSkipped is bool
+        && isNullableLimitedString(request.resource.data.draftPersistenceSkippedReason, 160)
+        && isNullableLimitedString(request.resource.data.draftPersistenceOperation, 120)
+        && isNullableLimitedString(request.resource.data.draftPersistenceErrorCode, 160)
+        && isNullableLimitedString(request.resource.data.draftPersistenceErrorMessage, 500)
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    function validAiUsageLogCreate(uid, logId) {
+      return validAiUsageLogDocument(uid, logId)
         && request.resource.data.createdAt == request.time
-        && isAiAction(request.resource.data.action)
-        && isLimitedString(request.resource.data.messagePreview, 240)
-        && isLimitedString(request.resource.data.responsePreview, 500)
-        && (
-          !request.resource.data.keys().hasAny(['legacyStatus'])
-          || request.resource.data.legacyStatus in ['success', 'error']
-        )
-        && (
-          !request.resource.data.keys().hasAny(['pandaStatus'])
-          || isPandaStatus(request.resource.data.pandaStatus)
-        )
-        && (
-          !request.resource.data.keys().hasAny(['fallbackUsed'])
-          || request.resource.data.fallbackUsed is bool
-        )
-        && (
-          !request.resource.data.keys().hasAny(['gapLogged'])
-          || request.resource.data.gapLogged is bool
-        )
-        && (
-          !request.resource.data.keys().hasAny(['geminiUsed'])
-          || request.resource.data.geminiUsed is bool
-        )
-        && (
-          !request.resource.data.keys().hasAny(['aiProvider'])
-          || request.resource.data.aiProvider == request.resource.data.provider
-          || request.resource.data.aiProvider == null
-        );
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validAiUsageLogUpdate(uid, logId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+
+      return validAiUsageLogDocument(uid, logId)
+        // Idempotent second write may only attach draft persistence diagnostics.
+        && changed.hasOnly([
+          'draftId', 'draftCreated', 'draftPersistenceAttempted',
+          'draftPersistenceFailed', 'draftPersistenceSkipped',
+          'draftPersistenceSkippedReason', 'draftPersistenceOperation',
+          'draftPersistenceErrorCode', 'draftPersistenceErrorMessage', 'updatedAt'
+        ])
+        && request.resource.data.requestId == resource.data.requestId
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
     }
     /**
     * ==================================
@@ -566,7 +637,17 @@ service cloud.firestore {
     */
 
     function isDraftReviewStatus(value) {
-      return value in ['pending', 'requires_review', 'approved', 'rejected'];
+      return value in [
+        'pending',
+        'requires_review',
+        'approved',
+        'rejected',
+        'archived'
+      ];
+    }
+
+    function isDraftDirection(value) {
+      return value in ['vi_to_zh', 'zh_to_vi'];
     }
 
     function isDraftConfidence(value) {
@@ -581,10 +662,42 @@ service cloud.firestore {
       return value == 'cloudflare_workers_ai';
     }
 
+    function isValidVocabularyValidationEvidence(value) {
+      return value is map
+        && value.direction in ['vi_to_zh', 'zh_to_vi']
+        && isLimitedString(value.query, 240)
+        && isLimitedString(value.queryNoTone, 240)
+        && isLimitedString(value.returnedHanzi, 80)
+        && isLimitedString(value.returnedMeaningVi, 240)
+        && isNullableLimitedString(value.trustedMeaningForReturnedHanzi, 240)
+        && value.trustedQueryCandidateCount is number
+        && value.trustedQueryCandidateCount >= 0;
+    }
+
+    function isValidDraftValidationOutcome() {
+      return (
+          request.resource.data.reviewStatus == 'pending'
+          && request.resource.data.validationStatus == 'valid'
+          && request.resource.data.validationErrors.size() == 0
+          && request.resource.data.validationWarnings.size() == 0
+        )
+        || (
+          request.resource.data.reviewStatus == 'requires_review'
+          && request.resource.data.validationStatus == 'requires_review'
+          && request.resource.data.validationErrors.size() == 0
+          && request.resource.data.validationWarnings.size() > 0
+          && request.resource.data.validationReasonCodes.hasAny(['requires_review'])
+        );
+    }
+
     function validAiVocabularyDraftCreate() {
       return request.resource.data.keys().hasOnly([
           'query',
           'normalizedQuery',
+          'canonicalKey',
+          'canonicalQuery',
+          'queryHash',
+          'direction',
           'hanzi',
           'pinyin',
           'meaningVi',
@@ -599,43 +712,37 @@ service cloud.firestore {
           'createdBy',
           'aiProvider',
           'aiModel',
+          'engine',
+          'requestId',
+          'schemaVersion',
+          'verificationLevel',
+          'validatorVersion',
           'validationStatus',
           'validationErrors',
+          'validationWarnings',
+          'validationReasonCodes',
+          'validationEvidence',
+          'localValidation',
+          'workerValidation',
           'createdAt',
           'updatedAt',
           'approvedBy',
           'approvedAt',
           'publishedLessonId',
-          'publishedVocabularyId'
-        ])
-        && request.resource.data.keys().hasAll([
-          'query',
-          'normalizedQuery',
-          'hanzi',
-          'pinyin',
-          'meaningVi',
-          'wordType',
-          'partOfSpeech',
-          'suggestedTopicId',
-          'suggestedLessonId',
-          'examples',
-          'confidence',
-          'reviewStatus',
-          'requestedBy',
-          'createdBy',
-          'aiProvider',
-          'aiModel',
-          'validationStatus',
-          'validationErrors',
-          'createdAt',
-          'updatedAt',
-          'approvedBy',
-          'approvedAt',
-          'publishedLessonId',
-          'publishedVocabularyId'
+          'publishedVocabularyId',
+          'publishedSignatureId'
         ])
         && isLimitedString(request.resource.data.query, 240)
-        && isLimitedString(request.resource.data.normalizedQuery, 240)
+        // canonicalKey contains schema, direction, accented/no-tone keys and hash.
+        && isLimitedString(request.resource.data.normalizedQuery, 360)
+        && isLimitedString(request.resource.data.canonicalKey, 360)
+        && request.resource.data.canonicalKey == request.resource.data.normalizedQuery
+        && request.resource.data.canonicalQuery is map
+        && request.resource.data.canonicalQuery.schemaVersion == request.resource.data.schemaVersion
+        && request.resource.data.canonicalQuery.queryHash == request.resource.data.queryHash
+        && isDraftDirection(request.resource.data.direction)
+        && request.resource.data.canonicalQuery.direction == request.resource.data.direction
+        && isLimitedString(request.resource.data.queryHash, 80)
         && isLimitedString(request.resource.data.hanzi, 80)
         && isLimitedString(request.resource.data.pinyin, 120)
         && isLimitedString(request.resource.data.meaningVi, 240)
@@ -646,24 +753,64 @@ service cloud.firestore {
         && request.resource.data.examples is list
         && request.resource.data.examples.size() <= 2
         && isDraftConfidence(request.resource.data.confidence)
-        && request.resource.data.reviewStatus == 'pending'
         && request.resource.data.requestedBy == request.auth.uid
         && request.resource.data.createdBy == 'external_ai'
         && isAiVocabularyDraftProvider(request.resource.data.aiProvider)
         && isNullableLimitedString(request.resource.data.aiModel, 160)
-        && request.resource.data.validationStatus == 'valid'
+        && request.resource.data.engine == 'cloudflare_workers_ai'
+        && isNullableLimitedString(request.resource.data.requestId, 160)
+        && request.resource.data.schemaVersion == 2
+        && request.resource.data.verificationLevel in ['ai_generated', 'review_required', 'trusted']
+        && request.resource.data.validatorVersion == 3
+        && request.resource.data.validationStatus in ['valid', 'requires_review']
         && request.resource.data.validationErrors is list
-        && request.resource.data.validationErrors.size() == 0
+        && request.resource.data.validationErrors.size() <= 20
+        && request.resource.data.validationWarnings is list
+        && request.resource.data.validationWarnings.size() <= 20
+        && request.resource.data.validationReasonCodes is list
+        && request.resource.data.validationReasonCodes.size() <= 20
+        && isValidVocabularyValidationEvidence(request.resource.data.validationEvidence)
+        && request.resource.data.localValidation is map
+        && request.resource.data.localValidation.validatorVersion
+          == request.resource.data.validatorVersion
+        && request.resource.data.localValidation.status
+          == request.resource.data.validationStatus
+        && request.resource.data.localValidation.errors
+          == request.resource.data.validationErrors
+        && request.resource.data.localValidation.warnings
+          == request.resource.data.validationWarnings
+        && request.resource.data.localValidation.reasonCodes
+          == request.resource.data.validationReasonCodes
+        && request.resource.data.localValidation.evidence
+          == request.resource.data.validationEvidence
+        && (
+          request.resource.data.workerValidation == null
+          || request.resource.data.workerValidation is map
+        )
+        && isValidDraftValidationOutcome()
+        && (
+          (
+            request.resource.data.reviewStatus == 'pending'
+            && request.resource.data.verificationLevel in ['trusted', 'ai_generated']
+          )
+          || (
+            request.resource.data.reviewStatus == 'requires_review'
+            && request.resource.data.verificationLevel == 'review_required'
+          )
+        )
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && request.resource.data.approvedBy == null
         && request.resource.data.approvedAt == null
         && request.resource.data.publishedLessonId == null
-        && request.resource.data.publishedVocabularyId == null;
+        && request.resource.data.publishedVocabularyId == null
+        && request.resource.data.publishedSignatureId == null;
     }
 
     function validAiVocabularyDraftAdminUpdate() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+
+      return changed.hasOnly([
           'hanzi',
           'pinyin',
           'meaningVi',
@@ -679,10 +826,18 @@ service cloud.firestore {
           'rejectedBy',
           'rejectedAt',
           'rejectionReason',
+          'archivedBy',
+          'archivedAt',
+          'archiveReason',
           'publishedVocabularyId',
           'publishedLessonId',
+          'publishedSignatureId',
           'targetLessonId',
+          'validatorVersion',
           'validationStatus',
+          'validationErrors',
+          'validationWarnings',
+          'validationReasonCodes',
           'updatedAt'
         ])
         && isLimitedString(request.resource.data.hanzi, 80)
@@ -694,39 +849,189 @@ service cloud.firestore {
         && isNullableLimitedString(request.resource.data.suggestedLessonId, 120)
         && (!request.resource.data.keys().hasAny(['publishedVocabularyId']) || isNullableLimitedString(request.resource.data.publishedVocabularyId, 120))
         && (!request.resource.data.keys().hasAny(['publishedLessonId']) || isNullableLimitedString(request.resource.data.publishedLessonId, 120))
+        && (!request.resource.data.keys().hasAny(['publishedSignatureId']) || isNullableLimitedString(request.resource.data.publishedSignatureId, 120))
         && (!request.resource.data.keys().hasAny(['targetLessonId']) || isNullableLimitedString(request.resource.data.targetLessonId, 120))
         && request.resource.data.examples is list
         && request.resource.data.examples.size() <= 2
         && isDraftConfidence(request.resource.data.confidence)
         && isDraftReviewStatus(request.resource.data.reviewStatus)
         && isPandaValidationStatus(request.resource.data.validationStatus)
+        && request.resource.data.validationErrors is list
+        && request.resource.data.validationErrors.size() <= 20
+        && request.resource.data.validationWarnings is list
+        && request.resource.data.validationWarnings.size() <= 20
+        && request.resource.data.validationReasonCodes is list
+        && request.resource.data.validationReasonCodes.size() <= 20
         && request.resource.data.updatedAt == request.time
         && (
+          // Edit only: lifecycle and publication fields remain immutable.
           (
             resource.data.reviewStatus in ['pending', 'requires_review']
             && request.resource.data.reviewStatus == resource.data.reviewStatus
-            && request.resource.data.approvedBy == resource.data.approvedBy
-            && request.resource.data.approvedAt == resource.data.approvedAt
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rejectedBy', 'rejectedAt', 'rejectionReason'])
+            && !changed.hasAny([
+              'approvedBy',
+              'approvedAt',
+              'rejectedBy',
+              'rejectedAt',
+              'rejectionReason',
+              'archivedBy',
+              'archivedAt',
+              'archiveReason',
+              'publishedVocabularyId',
+              'publishedLessonId',
+              'publishedSignatureId',
+              'targetLessonId'
+            ])
           )
+          // Atomic approve + official vocabulary publish.
           || (
             resource.data.reviewStatus in ['pending', 'requires_review']
             && request.resource.data.reviewStatus == 'approved'
             && request.resource.data.approvedBy == request.auth.uid
             && request.resource.data.approvedAt == request.time
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rejectedBy', 'rejectedAt', 'rejectionReason'])
+            && isLimitedString(request.resource.data.publishedLessonId, 120)
+            && isLimitedString(request.resource.data.targetLessonId, 120)
+            && request.resource.data.targetLessonId == request.resource.data.publishedLessonId
+            && isLimitedString(request.resource.data.publishedVocabularyId, 120)
+            && isLimitedString(request.resource.data.publishedSignatureId, 120)
+            // FIX P0: draft approval cannot bypass the atomic registry write.
+            && existsAfter(/databases/$(database)/documents/lessons/$(request.resource.data.publishedLessonId)/vocabularies/$(request.resource.data.publishedVocabularyId))
+            && getAfter(/databases/$(database)/documents/lessons/$(request.resource.data.publishedLessonId)/vocabularies/$(request.resource.data.publishedVocabularyId)).data.signatureId
+              == request.resource.data.publishedSignatureId
+            && existsAfter(/databases/$(database)/documents/officialVocabularySignatures/$(request.resource.data.publishedSignatureId))
+            && getAfter(/databases/$(database)/documents/officialVocabularySignatures/$(request.resource.data.publishedSignatureId)).data.vocabularyId
+              == request.resource.data.publishedVocabularyId
+            && request.resource.data.validationStatus == 'valid'
+            && request.resource.data.validationErrors.size() == 0
+            && !changed.hasAny([
+              'rejectedBy',
+              'rejectedAt',
+              'rejectionReason',
+              'archivedBy',
+              'archivedAt',
+              'archiveReason'
+            ])
           )
+          // Reject keeps publication fields untouched and records an audit reason.
           || (
             resource.data.reviewStatus in ['pending', 'requires_review']
             && request.resource.data.reviewStatus == 'rejected'
-            && request.resource.data.approvedBy == resource.data.approvedBy
-            && request.resource.data.approvedAt == resource.data.approvedAt
             && request.resource.data.rejectedBy == request.auth.uid
             && request.resource.data.rejectedAt == request.time
             && isLimitedString(request.resource.data.rejectionReason, 160)
+            && !changed.hasAny([
+              'approvedBy',
+              'approvedAt',
+              'archivedBy',
+              'archivedAt',
+              'archiveReason',
+              'publishedVocabularyId',
+              'publishedLessonId',
+              'publishedSignatureId',
+              'targetLessonId'
+            ])
+          )
+          // Archive keeps the audit trail but removes the draft from the active queue.
+          || (
+            resource.data.reviewStatus in ['pending', 'requires_review', 'rejected']
+            && request.resource.data.reviewStatus == 'archived'
+            && request.resource.data.archivedBy == request.auth.uid
+            && request.resource.data.archivedAt == request.time
+            && isLimitedString(request.resource.data.archiveReason, 160)
+            && (
+              !resource.data.keys().hasAny(['publishedVocabularyId'])
+              || resource.data.publishedVocabularyId == null
+            )
+            && (
+              !resource.data.keys().hasAny(['publishedLessonId'])
+              || resource.data.publishedLessonId == null
+            )
+            && !changed.hasAny([
+              'approvedBy',
+              'approvedAt',
+              'rejectedBy',
+              'rejectedAt',
+              'rejectionReason',
+              'publishedVocabularyId',
+              'publishedLessonId',
+              'publishedSignatureId',
+              'targetLessonId'
+            ])
           )
         );
     }
+
+    function validAiVocabularyDraftDelete() {
+      return resource.data.reviewStatus in [
+          'pending',
+          'requires_review',
+          'rejected',
+          'archived'
+        ]
+        && (
+          !resource.data.keys().hasAny(['approvedBy'])
+          || resource.data.approvedBy == null
+        )
+        && (
+          !resource.data.keys().hasAny(['approvedAt'])
+          || resource.data.approvedAt == null
+        )
+        && (
+          !resource.data.keys().hasAny(['publishedVocabularyId'])
+          || resource.data.publishedVocabularyId == null
+        )
+        && (
+          !resource.data.keys().hasAny(['publishedLessonId'])
+          || resource.data.publishedLessonId == null
+        )
+        && (
+          !resource.data.keys().hasAny(['publishedSignatureId'])
+          || resource.data.publishedSignatureId == null
+        );
+    }
+    function officialVocabularyPath(lessonId, vocabularyId) {
+      return /databases/$(database)/documents/lessons/$(lessonId)/vocabularies/$(vocabularyId);
+    }
+
+    function aiVocabularyDraftPath(draftId) {
+      return /databases/$(database)/documents/aiVocabularyDrafts/$(draftId);
+    }
+
+    function validOfficialVocabularySignatureCreate(signatureId) {
+      let vocabularyPath = officialVocabularyPath(
+        request.resource.data.lessonId,
+        request.resource.data.vocabularyId
+      );
+      let draftPath = aiVocabularyDraftPath(request.resource.data.draftId);
+
+      return request.resource.data.keys().hasOnly([
+          'id', 'signatureVersion', 'signatureKey', 'hanziKey', 'meaningViKey',
+          'lessonId', 'vocabularyId', 'vocabularyPath', 'draftId', 'createdBy', 'createdAt'
+        ])
+        && request.resource.data.id == signatureId
+        && request.resource.data.signatureVersion == 2
+        && isLimitedString(request.resource.data.signatureKey, 420)
+        && isLimitedString(request.resource.data.hanziKey, 80)
+        && isLimitedString(request.resource.data.meaningViKey, 240)
+        && isLimitedString(request.resource.data.lessonId, 120)
+        && isLimitedString(request.resource.data.vocabularyId, 120)
+        && request.resource.data.vocabularyPath
+          == 'lessons/' + request.resource.data.lessonId
+          + '/vocabularies/' + request.resource.data.vocabularyId
+        && isLimitedString(request.resource.data.draftId, 160)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        // FIX P0: signature, vocabulary and approved draft must be atomic.
+        && existsAfter(vocabularyPath)
+        && getAfter(vocabularyPath).data.signatureId == signatureId
+        && getAfter(vocabularyPath).data.signatureVersion == 2
+        && existsAfter(draftPath)
+        && getAfter(draftPath).data.reviewStatus == 'approved'
+        && getAfter(draftPath).data.publishedVocabularyId == request.resource.data.vocabularyId
+        && getAfter(draftPath).data.publishedLessonId == request.resource.data.lessonId
+        && getAfter(draftPath).data.publishedSignatureId == signatureId;
+    }
+
     function validKnowledgeGapCreate(gapId) {
       return request.resource.data.keys().hasOnly([
           'id',
@@ -1082,7 +1387,8 @@ service cloud.firestore {
     match /users/{uid}/aiUsageLogs/{logId} {
       allow get, list: if isActiveOwner(uid) || isActiveAdmin();
       allow create: if isActiveOwner(uid) && validAiUsageLogCreate(uid, logId);
-      allow update, delete: if false;
+      allow update: if isActiveOwner(uid) && validAiUsageLogUpdate(uid, logId);
+      allow delete: if false;
     }
 
     function knowledgeGapPath(gapId) {
@@ -1115,15 +1421,10 @@ service cloud.firestore {
      * - rejectDraft()
      */
     match /aiVocabularyDrafts/{draftId} {
-      /**
-       * Active users can read draft cache so repeated lookups do not call External AI again.
-       * Active admins can list/read for review.
-       *
-       * Note:
-       * This is intentionally simple for current production scope.
-       * Draft content is learning vocabulary, not sensitive private data.
-       */
-      allow get, list: if isActiveUser();
+      // Learners may fetch a deterministic draft cache document by ID, but only
+      // admins may enumerate review records and their validation metadata.
+      allow get: if isActiveUser();
+      allow list: if isActiveAdmin();
 
       /**
        * Active learner can create only pending External AI drafts with strict schema.
@@ -1136,40 +1437,92 @@ service cloud.firestore {
       allow update: if isActiveAdmin() && validAiVocabularyDraftAdminUpdate();
 
       /**
-       * Do not delete client-side. Keep audit trail.
+       * Active admin may delete only drafts that were never approved or published.
+       * Approved/published records remain immutable for audit safety.
        */
-      allow delete: if false;
+      allow delete: if isActiveAdmin() && validAiVocabularyDraftDelete();
+
+      // Reserved for future trusted server-side capture. No browser client may
+      // create raw provider output; admins may only read records written by a
+      // future trusted backend.
+      match /private/{privateId} {
+        allow get, list: if isActiveAdmin();
+        allow create, update, delete: if false;
+      }
+    }
+
+
+    match /officialVocabularySignatures/{signatureId} {
+      // Publish uses direct get; list/query remains closed.
+      allow get: if isActiveAdmin();
+      allow list: if false;
+      allow create: if isActiveAdmin()
+        && validOfficialVocabularySignatureCreate(signatureId);
+      allow update, delete: if false;
     }
 
     match /topics/{topicId} {
       allow get, list: if isActiveAdmin() || (isActiveUser() && isPublished());
       allow create, update: if isActiveAdmin();
-      allow delete: if false;
+
+      // FIX P0: active/draft topics cannot be hard-deleted directly.
+      allow delete: if isActiveAdmin()
+        && resource.data.status == 'archived';
     }
 
     match /lessons/{lessonId} {
       allow get, list: if isActiveAdmin() || (isActiveUser() && isPublished());
-      allow create, update: if isActiveAdmin();
-      allow delete: if false;
+
+      // New lessons cannot be created inside an archived topic.
+      allow create: if isActiveAdmin()
+        && targetTopicCanReceiveLesson(request.resource.data.topicId)
+        && (
+          request.resource.data.status != 'published'
+          || targetTopicIsPublished(request.resource.data.topicId)
+        );
+
+      // Existing lessons may still be archived while their topic is archived,
+      // but moving a lesson to another topic requires that target to be active.
+      allow update: if isActiveAdmin()
+        && (
+          request.resource.data.topicId == resource.data.topicId
+          || targetTopicCanReceiveLesson(request.resource.data.topicId)
+        )
+        && (
+          request.resource.data.status != 'published'
+          || targetTopicIsPublished(request.resource.data.topicId)
+        );
+
+      // FIX P0: only archived lessons may be hard-deleted.
+      allow delete: if isActiveAdmin()
+        && resource.data.status == 'archived';
 
       match /vocabularies/{vocabId} {
         allow get, list: if canReadPublishedLesson(lessonId);
-        allow create, update, delete: if isActiveAdmin();
+        allow create, update: if isActiveAdmin()
+          && parentLessonAllowsContentWrite(lessonId);
+        allow delete: if isActiveAdmin();
       }
 
       match /sentencePatterns/{patternId} {
         allow get, list: if canReadPublishedLesson(lessonId);
-        allow create, update, delete: if isActiveAdmin();
+        allow create, update: if isActiveAdmin()
+          && parentLessonAllowsContentWrite(lessonId);
+        allow delete: if isActiveAdmin();
       }
 
       match /dialogues/{dialogueId} {
         allow get, list: if canReadPublishedLesson(lessonId);
-        allow create, update, delete: if isActiveAdmin();
+        allow create, update: if isActiveAdmin()
+          && parentLessonAllowsContentWrite(lessonId);
+        allow delete: if isActiveAdmin();
       }
 
       match /practiceQuestions/{questionId} {
         allow get, list: if canReadPublishedLesson(lessonId);
-        allow create, update, delete: if isActiveAdmin();
+        allow create, update: if isActiveAdmin()
+          && parentLessonAllowsContentWrite(lessonId);
+        allow delete: if isActiveAdmin();
       }
     }
 
@@ -1181,9 +1534,100 @@ service cloud.firestore {
       return isActiveUser() && notificationRecipientId(data) == request.auth.uid;
     }
 
+    function isLearnerNotificationType(value) {
+      return value in [
+        'lesson_completed',
+        'quiz_personal_best',
+        'panda_daily_recommendation'
+      ];
+    }
+
+    function isValidNotificationRoleScope(value) {
+      return value in ['user', 'admin'];
+    }
+
+    function validNotificationSource(source) {
+      return source is map
+        && isString(source.module)
+        && isNullableString(source.entityType)
+        && isNullableString(source.entityId);
+    }
+
+    function validNotificationCreateData(data) {
+      return data.keys().hasOnly([
+          'id',
+          'recipientUserId',
+          'userId',
+          'recipientUid',
+          'roleScope',
+          'type',
+          'title',
+          'message',
+          'entityTitle',
+          'entityType',
+          'entityId',
+          'eventKey',
+          'targetRoute',
+          'isRead',
+          'isDeleted',
+          'createdAt',
+          'updatedAt',
+          'readAt',
+          'deletedAt',
+          'source'
+        ])
+        && data.keys().hasAll([
+          'id',
+          'recipientUserId',
+          'userId',
+          'roleScope',
+          'type',
+          'title',
+          'message',
+          'isRead',
+          'isDeleted',
+          'createdAt',
+          'updatedAt',
+          'readAt',
+          'deletedAt',
+          'source'
+        ])
+        && isString(data.id)
+        && data.recipientUserId == data.userId
+        && (
+          !data.keys().hasAny(['recipientUid'])
+          || data.recipientUid == data.recipientUserId
+        )
+        && isString(data.recipientUserId)
+        && isValidNotificationRoleScope(data.roleScope)
+        && isString(data.type)
+        && isString(data.title)
+        && isString(data.message)
+        && isNullableString(data.entityTitle)
+        && isNullableString(data.entityType)
+        && isNullableString(data.entityId)
+        && isNullableString(data.eventKey)
+        && isNullableString(data.targetRoute)
+        && data.isRead == false
+        && data.isDeleted == false
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && data.readAt == null
+        && data.deletedAt == null
+        && validNotificationSource(data.source);
+    }
+
     function canCreateNotification() {
-      return isActiveAdmin()
-        || isNotificationRecipient(request.resource.data);
+      return validNotificationCreateData(request.resource.data)
+        && (
+          isActiveAdmin()
+          || (
+            isNotificationRecipient(request.resource.data)
+            && request.resource.data.roleScope == 'user'
+            && isLearnerNotificationType(request.resource.data.type)
+            && isString(request.resource.data.eventKey)
+          )
+        );
     }
 
     function canReadNotification() {
@@ -1191,20 +1635,45 @@ service cloud.firestore {
         || (isNotificationRecipient(resource.data) && resource.data.isDeleted != true);
     }
 
-    function safeNotificationUpdate() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+    // FIX NOTIFICATION MUTATION RULES:
+    // Only allow one-way read and soft-delete transitions. This prevents a
+    // client from marking a notification unread again or forging timestamps.
+    function isNotificationReadTransition() {
+      return resource.data.isDeleted == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'isRead',
           'readAt',
-          'isDeleted',
-          'deletedAt'
+          'updatedAt'
         ])
-        && request.resource.data.recipientUserId == resource.data.recipientUserId
+        && request.resource.data.isRead == true
+        && request.resource.data.readAt == request.time
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function isNotificationDeleteTransition() {
+      return resource.data.isDeleted == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isDeleted',
+          'deletedAt',
+          'updatedAt'
+        ])
+        && request.resource.data.isDeleted == true
+        && request.resource.data.deletedAt == request.time
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function safeNotificationUpdate() {
+      return request.resource.data.recipientUserId == resource.data.recipientUserId
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.title == resource.data.title
         && request.resource.data.message == resource.data.message
         && request.resource.data.type == resource.data.type
         && request.resource.data.targetRoute == resource.data.targetRoute
-        && request.resource.data.roleScope == resource.data.roleScope;
+        && request.resource.data.roleScope == resource.data.roleScope
+        && (
+          isNotificationReadTransition()
+          || isNotificationDeleteTransition()
+        );
     }
 
     match /notifications/{notificationId} {
@@ -1231,6 +1700,15 @@ service cloud.firestore {
 
     match /{path=**}/practiceMastery/{masteryId} {
       allow get, list: if isActiveAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Collection-group vocabulary lookups are intentionally read-only. Learners
+    // must constrain queries to published rows; active admins may run the same
+    // bounded query while checking duplicates before an atomic publish.
+    match /{path=**}/vocabularies/{vocabId} {
+      allow list: if isActiveAdmin()
+        || (isActiveUser() && resource.data.lessonStatus == 'published');
       allow create, update, delete: if false;
     }
 

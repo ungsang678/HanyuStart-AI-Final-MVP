@@ -1,32 +1,84 @@
 // Runtime curated vocabulary overlay for the Hanyu Panda internal engine.
-// This file is NOT auto-generated and may be edited freely.
+// This file is hand-maintained and must stay valid UTF-8.
 //
-// Purpose: provide a small, safe, curated vocabulary layer that fixes
-// specific review-test gaps (food terms, "tiếng Trung", "ä½ å¥½") without
-// touching the generated dataset files.
+// Lookup rules:
+//   1. Exact Hanzi / traditional form
+//   2. Exact accented Vietnamese key
+//   3. Exact no-tone Vietnamese alias
 //
-// Lookup priority (see findUnifiedVocabularyBy* helpers):
-//   1. curated override exact match (normalized Vietnamese / Hanzi)
-//   2. curated override no-tone alias (already included in aliasesNoTone)
-//   3. generated manual Vietnamese data
-//   4. generated Chinese/Hanzi data
-//   5. safe fallback (handled by callers)
+// No-tone keys are aliases only. They must never silently resolve a collision.
 
-import { normalizePandaText } from './panda-data-normalizer.js'
+import {
+  normalizeChineseText,
+  normalizePandaAccentedText,
+  normalizePandaNoToneText,
+} from './panda-data-normalizer.js'
+
+function unique(values = []) {
+  return [...new Set(values.filter(Boolean))]
+}
+
+function normalizePinyinKey(value = '') {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/ü/giu, 'v')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function buildVocabularyLookupKeys(entry = {}) {
+  const viAccentedKeys = unique([
+    entry.meaningVi,
+    ...(entry.aliasesVi || []),
+    ...(entry.keywordsVi || []),
+  ].map(normalizePandaAccentedText))
+
+  const viNoToneKeys = unique([
+    ...(entry.aliasesNoTone || []),
+    ...viAccentedKeys.map((value) => normalizePandaNoToneText(value)),
+  ].map((value) => normalizePandaNoToneText(value)))
+
+  const zhKeys = unique([
+    entry.hanzi,
+    entry.traditional,
+  ].map(normalizeChineseText))
+
+  const pinyinKeys = unique([
+    entry.pinyin,
+  ].map(normalizePinyinKey))
+
+  return {
+    viAccentedKeys,
+    viNoToneKeys,
+    zhKeys,
+    pinyinKeys,
+    lookupKeys: unique([
+      ...zhKeys.map((value) => `zh:${value}`),
+      ...viAccentedKeys.map((value) => `vi:${value}`),
+      ...viNoToneKeys.map((value) => `vi_nt:${value}`),
+      ...pinyinKeys.map((value) => `py:${value}`),
+    ]),
+  }
+}
 
 function buildEntry(entry) {
-  const aliasesVi = Array.from(new Set([...(entry.aliasesVi || []), ...(entry.keywordsVi || []), entry.meaningVi].filter(Boolean)))
-  const aliasesNoTone = Array.from(new Set([
-    ...(entry.aliasesNoTone || []),
-    ...aliasesVi.map((alias) => normalizePandaText(alias)),
-  ].filter(Boolean)))
+  const lookup = buildVocabularyLookupKeys(entry)
+
   return Object.freeze({
     ...entry,
-    aliasesVi,
-    aliasesNoTone,
-    keywordsVi: aliasesVi,
-    viKeys: aliasesNoTone,
-    zhKeys: [entry.hanzi, entry.traditional].filter(Boolean),
+    aliasesVi: lookup.viAccentedKeys,
+    aliasesNoTone: lookup.viNoToneKeys,
+    keywordsVi: lookup.viAccentedKeys,
+    viAccentedKeys: lookup.viAccentedKeys,
+    viNoToneKeys: lookup.viNoToneKeys,
+    viKeys: lookup.viNoToneKeys,
+    zhKeys: lookup.zhKeys,
+    pinyinKeys: lookup.pinyinKeys,
+    lookupKeys: lookup.lookupKeys,
+    normalizationVersion: 2,
     tags: entry.tags || ['beginner'],
     source: entry.source || 'manual_curated',
   })
@@ -35,110 +87,117 @@ function buildEntry(entry) {
 const CURATED_VOCABULARY = Object.freeze([
   buildEntry({
     id: 'curated-dau-hu',
-    hanzi: 'è±†è…',
-    traditional: 'è±†è…',
+    hanzi: '豆腐',
+    traditional: '豆腐',
     pinyin: 'dòufu',
     meaningVi: 'đậu hũ',
     meaningEn: 'tofu',
-    aliasesVi: ['đậu hũ', 'tàu hũ', 'đậu phụ', 'dau hu', 'tau hu'],
-    aliasesNoTone: ['dau hu', 'tau hu'],
+    aliasesVi: ['đậu hũ', 'tàu hũ', 'đậu phụ'],
+    aliasesNoTone: ['dau hu', 'tau hu', 'dau phu'],
     examples: [],
     tags: ['food', 'beginner'],
     topicIds: ['food'],
-    notesVi: ['Từ chỉ đậu phụ / tàu hũ.'],
+    notesVi: ['Từ chỉ đậu phụ hoặc tàu hũ.'],
   }),
   buildEntry({
     id: 'curated-dau-hu-chien',
-    hanzi: 'ç‚¸è±†è…',
-    traditional: 'ç‚¸è±†è…',
+    hanzi: '炸豆腐',
+    traditional: '炸豆腐',
     pinyin: 'zhá dòufu',
     meaningVi: 'đậu hũ chiên',
     meaningEn: 'fried tofu',
-    aliasesVi: ['đậu hũ chiên', 'dau hu chien'],
-    aliasesNoTone: ['dau hu chien'],
-    examples: [],
+    wordType: 'noun',
+    aliasesVi: ['đậu hũ chiên', 'đậu phụ chiên', 'đậu phụ rán'],
+    aliasesNoTone: ['dau hu chien', 'dau phu chien', 'dau phu ran'],
+    examples: [
+      {
+        hanzi: '我喜欢吃炸豆腐。',
+        pinyin: 'Wǒ xǐhuān chī zhá dòufu.',
+        meaningVi: 'Tôi thích ăn đậu hũ chiên.',
+      },
+    ],
     tags: ['food', 'beginner'],
     topicIds: ['food'],
-    notesVi: ['Đậu hũ chiên / đậu phụ rán.'],
+    notesVi: ['Đậu hũ chiên hoặc đậu phụ rán.'],
   }),
   buildEntry({
     id: 'curated-an-dau-hu-chien',
-    hanzi: 'åƒç‚¸è±†è…',
-    traditional: 'åƒç‚¸è±†è…',
+    hanzi: '吃炸豆腐',
+    traditional: '吃炸豆腐',
     pinyin: 'chī zhá dòufu',
     meaningVi: 'ăn đậu hũ chiên',
     meaningEn: 'eat fried tofu',
-    aliasesVi: ['ăn đậu hũ chiên', 'an dau hu chien'],
-    aliasesNoTone: ['an dau hu chien'],
+    aliasesVi: ['ăn đậu hũ chiên', 'ăn đậu phụ chiên'],
+    aliasesNoTone: ['an dau hu chien', 'an dau phu chien'],
     examples: [],
     tags: ['food', 'beginner'],
     topicIds: ['food'],
-    notesVi: ['Cụm từ: ăn đậu hũ chiên.'],
+    notesVi: ['Cụm động từ: ăn đậu hũ chiên.'],
   }),
   buildEntry({
     id: 'curated-toi-thich-an-dau-hu-chien',
-    hanzi: 'æˆ‘å–œæ¬¢åƒç‚¸è±†è…ã€‚',
-    traditional: 'æˆ‘å–œæ­¡åƒç‚¸è±†è…ã€‚',
+    hanzi: '我喜欢吃炸豆腐。',
+    traditional: '我喜歡吃炸豆腐。',
     pinyin: 'Wǒ xǐhuān chī zhá dòufu.',
     meaningVi: 'Tôi thích ăn đậu hũ chiên.',
     meaningEn: 'I like to eat fried tofu.',
-    aliasesVi: ['tôi thích ăn đậu hũ chiên', 'toi thich an dau hu chien'],
+    aliasesVi: ['tôi thích ăn đậu hũ chiên'],
     aliasesNoTone: ['toi thich an dau hu chien'],
     examples: [],
     tags: ['food', 'beginner', 'sentence'],
     topicIds: ['food'],
-    notesVi: ['Câu hoàn chỉnh: tôi thích ăn đậu hũ chiên.'],
+    notesVi: ['Câu hoàn chỉnh: Tôi thích ăn đậu hũ chiên.'],
   }),
   buildEntry({
     id: 'curated-tieng-trung',
-    hanzi: 'æ±‰è¯­',
-    traditional: 'æ¼¢èªž',
+    hanzi: '汉语',
+    traditional: '漢語',
     pinyin: 'Hànyǔ',
-    meaningVi: 'tiếng Trung / Hán ngữ',
+    meaningVi: 'tiếng Trung',
     meaningEn: 'Chinese language',
-    aliasesVi: ['tiếng Trung', 'tieng trung', 'Hán ngữ'],
+    aliasesVi: ['tiếng Trung', 'Hán ngữ'],
     aliasesNoTone: ['tieng trung', 'han ngu'],
     examples: [],
     tags: ['language', 'beginner'],
     topicIds: ['school'],
-    notesVi: ['Tiếng Trung (Hán ngữ).'],
+    notesVi: ['Tiếng Trung hoặc Hán ngữ.'],
   }),
   buildEntry({
     id: 'curated-ni-hao',
-    hanzi: 'ä½ å¥½',
-    traditional: 'ä½ å¥½',
-    pinyin: 'nÇ hÇŽo',
+    hanzi: '你好',
+    traditional: '你好',
+    pinyin: 'nǐ hǎo',
     meaningVi: 'xin chào',
     meaningEn: 'hello',
-    aliasesVi: ['xin chào', 'xin chao', 'chào'],
+    aliasesVi: ['xin chào', 'chào'],
     aliasesNoTone: ['xin chao', 'chao'],
     examples: [],
     tags: ['greeting', 'beginner'],
     topicIds: ['greeting'],
-    notesVi: ['Chào hỏi cơ bản.'],
+    notesVi: ['Cách chào hỏi cơ bản.'],
   }),
   buildEntry({
     id: 'curated-hoc-sinh',
-    hanzi: 'å­¦ç”Ÿ',
-    traditional: 'å­¸ç”Ÿ',
+    hanzi: '学生',
+    traditional: '學生',
     pinyin: 'xuésheng',
     meaningVi: 'học sinh',
     meaningEn: 'student',
-    aliasesVi: ['học sinh', 'hoc sinh', 'sinh viên'],
+    aliasesVi: ['học sinh', 'sinh viên'],
     aliasesNoTone: ['hoc sinh', 'sinh vien'],
     examples: [],
     tags: ['school', 'beginner'],
     topicIds: ['school'],
-    notesVi: ['Học sinh / sinh viên.'],
+    notesVi: ['Học sinh hoặc sinh viên tùy ngữ cảnh.'],
   }),
   buildEntry({
     id: 'curated-truong-hoc',
-    hanzi: 'å­¦æ ¡',
-    traditional: 'å­¸æ ¡',
+    hanzi: '学校',
+    traditional: '學校',
     pinyin: 'xuéxiào',
     meaningVi: 'trường học',
     meaningEn: 'school',
-    aliasesVi: ['trường học', 'truong hoc', 'trường'],
+    aliasesVi: ['trường học', 'trường'],
     aliasesNoTone: ['truong hoc', 'truong'],
     examples: [],
     tags: ['school', 'beginner'],
@@ -152,7 +211,7 @@ const CURATED_VOCABULARY = Object.freeze([
     pinyin: 'jīntiān',
     meaningVi: 'hôm nay',
     meaningEn: 'today',
-    aliasesVi: ['hôm nay', 'hom nay', 'ngày hôm nay'],
+    aliasesVi: ['hôm nay', 'ngày hôm nay'],
     aliasesNoTone: ['hom nay', 'ngay hom nay'],
     examples: [],
     tags: ['time', 'beginner'],
@@ -160,18 +219,60 @@ const CURATED_VOCABULARY = Object.freeze([
     notesVi: ['Từ chỉ thời gian: hôm nay.'],
   }),
   buildEntry({
+    id: 'curated-qiantian',
+    hanzi: '前天',
+    traditional: '前天',
+    pinyin: 'qiántiān',
+    meaningVi: 'hôm kia',
+    meaningEn: 'the day before yesterday',
+    wordType: 'adverb',
+    aliasesVi: ['hôm kia'],
+    aliasesNoTone: ['hom kia'],
+    examples: [
+      {
+        hanzi: '我前天去了学校。',
+        pinyin: 'Wǒ qiántiān qù le xuéxiào.',
+        meaningVi: 'Hôm kia tôi đã đến trường.',
+      },
+    ],
+    tags: ['time', 'beginner'],
+    topicIds: ['daily_life'],
+    notesVi: ['Từ chỉ thời gian: hôm kia.'],
+  }),
+  buildEntry({
+    id: 'curated-xiayu',
+    hanzi: '下雨',
+    traditional: '下雨',
+    pinyin: 'xiàyǔ',
+    meaningVi: 'trời mưa',
+    meaningEn: 'to rain',
+    wordType: 'verb',
+    aliasesVi: ['trời mưa', 'có mưa'],
+    aliasesNoTone: ['troi mua', 'co mua'],
+    examples: [
+      {
+        hanzi: '今天下雨了。',
+        pinyin: 'Jīntiān xiàyǔ le.',
+        meaningVi: 'Hôm nay trời mưa.',
+      },
+    ],
+    tags: ['weather', 'beginner'],
+    topicIds: ['daily_life'],
+    notesVi: ['Động từ diễn tả trời mưa; không dùng alias đơn “mưa”.'],
+  }),
+  buildEntry({
     id: 'curated-haimei',
     hanzi: '还没',
     traditional: '還沒',
     pinyin: 'hái méi',
-    meaningVi: 'vẫn chưa / chưa',
+    meaningVi: 'vẫn chưa',
     meaningEn: 'not yet',
-    aliasesVi: ['vẫn chưa', 'chưa', 'van chua', 'chua'],
+    aliasesVi: ['vẫn chưa', 'chưa'],
     aliasesNoTone: ['van chua', 'chua'],
     examples: [],
     tags: ['daily_life', 'beginner'],
     topicIds: ['daily_life'],
-    notesVi: ['Dùng để nói việc gì đó vẫn chưa xảy ra.'],
+    notesVi: ['Dùng để nói một việc vẫn chưa xảy ra.'],
   }),
   buildEntry({
     id: 'curated-dua-hau',
@@ -180,12 +281,12 @@ const CURATED_VOCABULARY = Object.freeze([
     pinyin: 'xīguā',
     meaningVi: 'dưa hấu',
     meaningEn: 'watermelon',
-    aliasesVi: ['dưa hấu', 'dua hau'],
+    aliasesVi: ['dưa hấu'],
     aliasesNoTone: ['dua hau'],
     examples: [],
     tags: ['food', 'beginner'],
     topicIds: ['food_drinks'],
-    notesVi: ['Từ vựng đồ ăn / trái cây beginner.'],
+    notesVi: ['Từ vựng trái cây cơ bản.'],
   }),
   buildEntry({
     id: 'curated-dau-den',
@@ -194,12 +295,12 @@ const CURATED_VOCABULARY = Object.freeze([
     pinyin: 'hēidòu',
     meaningVi: 'đậu đen',
     meaningEn: 'black bean',
-    aliasesVi: ['đậu đen', 'dau den'],
+    aliasesVi: ['đậu đen'],
     aliasesNoTone: ['dau den'],
     examples: [],
     tags: ['food', 'beginner'],
     topicIds: ['food_drinks'],
-    notesVi: ['Từ vựng đồ ăn beginner.'],
+    notesVi: ['Từ vựng đồ ăn cơ bản.'],
   }),
   buildEntry({
     id: 'curated-sua-dau-nanh',
@@ -208,34 +309,135 @@ const CURATED_VOCABULARY = Object.freeze([
     pinyin: 'dòujiāng',
     meaningVi: 'sữa đậu nành',
     meaningEn: 'soy milk',
-    aliasesVi: ['sữa đậu nành', 'sua dau nanh'],
+    aliasesVi: ['sữa đậu nành'],
     aliasesNoTone: ['sua dau nanh'],
     examples: [],
     tags: ['food', 'beginner'],
     topicIds: ['food_drinks'],
     notesVi: ['Đồ uống làm từ đậu nành.'],
-  }),])
+  }),
+  buildEntry({
+    id: 'curated-dau-tay-strawberry',
+    hanzi: '草莓',
+    traditional: '草莓',
+    pinyin: 'cǎoméi',
+    meaningVi: 'dâu tây',
+    meaningEn: 'strawberry',
+    wordType: 'noun',
+    aliasesVi: ['dâu tây', 'quả dâu tây'],
+    aliasesNoTone: ['dau tay', 'qua dau tay'],
+    examples: [
+      {
+        hanzi: '我喜欢吃草莓。',
+        pinyin: 'Wǒ xǐhuān chī cǎoméi.',
+        meaningVi: 'Tôi thích ăn dâu tây.',
+      },
+    ],
+    tags: ['food', 'fruit', 'beginner'],
+    topicIds: ['food_drinks'],
+    notesVi: ['Dâu tây là một loại trái cây.'],
+  }),
+  buildEntry({
+    id: 'curated-dau-tay-pain',
+    hanzi: '手疼',
+    traditional: '手疼',
+    pinyin: 'shǒu téng',
+    meaningVi: 'đau tay',
+    meaningEn: 'hand hurts',
+    aliasesVi: ['đau tay', 'bị đau tay'],
+    aliasesNoTone: ['dau tay', 'bi dau tay'],
+    examples: [
+      {
+        hanzi: '我的手疼。',
+        pinyin: 'Wǒ de shǒu téng.',
+        meaningVi: 'Tay của tôi bị đau.',
+      },
+    ],
+    tags: ['body', 'health', 'beginner'],
+    topicIds: ['daily_life'],
+    notesVi: ['Cụm từ diễn tả tay bị đau.'],
+  }),
+  buildEntry({
+    id: 'curated-tay',
+    hanzi: '手',
+    traditional: '手',
+    pinyin: 'shǒu',
+    meaningVi: 'tay',
+    meaningEn: 'hand',
+    wordType: 'noun',
+    aliasesVi: ['tay', 'bàn tay'],
+    aliasesNoTone: ['tay', 'ban tay'],
+    examples: [
+      {
+        hanzi: '这是我的手。',
+        pinyin: 'Zhè shì wǒ de shǒu.',
+        meaningVi: 'Đây là tay của tôi.',
+      },
+    ],
+    tags: ['body', 'beginner'],
+    topicIds: ['daily_life'],
+    notesVi: ['Từ chỉ bàn tay.'],
+  }),
+])
+
+function addToIndex(map, key, entry) {
+  if (!key) return
+  const current = map.get(key) || []
+  if (!current.some((item) => item.id === entry.id)) current.push(entry)
+  map.set(key, current)
+}
+
+function buildIndexes() {
+  const byAccentedVietnamese = new Map()
+  const byNoToneVietnamese = new Map()
+  const byHanzi = new Map()
+  const byPinyin = new Map()
+
+  for (const entry of CURATED_VOCABULARY) {
+    for (const key of entry.viAccentedKeys || []) addToIndex(byAccentedVietnamese, key, entry)
+    for (const key of entry.viNoToneKeys || []) addToIndex(byNoToneVietnamese, key, entry)
+    for (const key of entry.zhKeys || []) addToIndex(byHanzi, key, entry)
+    for (const key of entry.pinyinKeys || []) addToIndex(byPinyin, key, entry)
+  }
+
+  return Object.freeze({
+    byAccentedVietnamese,
+    byNoToneVietnamese,
+    byHanzi,
+    byPinyin,
+  })
+}
+
+const CURATED_INDEX = buildIndexes()
 
 export function getCuratedVocabulary() {
   return CURATED_VOCABULARY
 }
 
+export function findCuratedVocabularyByAccentedVietnamese(keyword = '') {
+  const key = normalizePandaAccentedText(keyword)
+  return key ? [...(CURATED_INDEX.byAccentedVietnamese.get(key) || [])] : []
+}
+
+export function findCuratedVocabularyByNoToneVietnamese(keyword = '') {
+  const key = normalizePandaNoToneText(keyword)
+  return key ? [...(CURATED_INDEX.byNoToneVietnamese.get(key) || [])] : []
+}
+
+// Compatibility helper. Exact accented results win; otherwise return every
+// no-tone candidate so the caller can detect ambiguity.
 export function findCuratedVocabularyByVietnamese(keyword = '') {
-  const normalized = normalizePandaText(keyword)
-  if (!normalized) return []
-  return CURATED_VOCABULARY.filter((entry) => {
-    const candidates = [
-      entry.meaningVi,
-      ...(entry.keywordsVi || []),
-      ...(entry.aliasesVi || []),
-      ...(entry.aliasesNoTone || []),
-    ]
-    return candidates.some((candidate) => normalizePandaText(candidate) === normalized)
-  })
+  const accented = findCuratedVocabularyByAccentedVietnamese(keyword)
+  if (accented.length) return accented
+  return findCuratedVocabularyByNoToneVietnamese(keyword)
 }
 
 export function findCuratedVocabularyByHanzi(hanzi = '') {
-  const normalized = String(hanzi || '').replace(/[\sï¼Œã€‚ï¼ï¼Ÿã€ï¼›ï¼š,.!?;:()[\]{}"'“”‘’]/g, '').trim()
-  if (!normalized) return null
-  return CURATED_VOCABULARY.find((entry) => (entry.zhKeys || []).includes(normalized)) || null
+  const key = normalizeChineseText(hanzi)
+  return key ? (CURATED_INDEX.byHanzi.get(key)?.[0] || null) : null
+}
+
+export function findCuratedVocabularyByPinyin(pinyin = '') {
+  const key = normalizePinyinKey(pinyin)
+  return key ? [...(CURATED_INDEX.byPinyin.get(key) || [])] : []
 }

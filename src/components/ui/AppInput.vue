@@ -1,5 +1,5 @@
 <script setup>
-defineProps({
+const props = defineProps({
   id: {
     type: String,
     required: true,
@@ -9,12 +9,28 @@ defineProps({
     required: true,
   },
   modelValue: {
-    type: String,
+    type: [String, Number],
     default: '',
   },
   type: {
     type: String,
     default: 'text',
+  },
+  min: {
+    type: [String, Number],
+    default: undefined,
+  },
+  max: {
+    type: [String, Number],
+    default: undefined,
+  },
+  step: {
+    type: [String, Number],
+    default: undefined,
+  },
+  inputmode: {
+    type: String,
+    default: '',
   },
   name: {
     type: String,
@@ -47,6 +63,16 @@ defineProps({
 })
 
 const emit = defineEmits(['update:modelValue'])
+
+function emitInput(event) {
+  const value = event.target.value
+  if (props.type === 'number') {
+    emit('update:modelValue', value === '' ? '' : Number(value))
+    return
+  }
+
+  emit('update:modelValue', value)
+}
 </script>
 
 <template>
@@ -58,13 +84,17 @@ const emit = defineEmits(['update:modelValue'])
       :name="name || id"
       :type="type"
       :value="modelValue"
+      :min="min"
+      :max="max"
+      :step="step"
+      :inputmode="inputmode || undefined"
       :placeholder="placeholder"
       :autocomplete="autocomplete || undefined"
       :required="required"
       :disabled="disabled"
       :aria-invalid="error ? 'true' : 'false'"
       :aria-describedby="error ? `${id}-error` : hint ? `${id}-hint` : undefined"
-      @input="emit('update:modelValue', $event.target.value)"
+      @input="emitInput"
     />
 
     <small v-if="error" :id="`${id}-error`" class="app-input__message app-input__message--error">

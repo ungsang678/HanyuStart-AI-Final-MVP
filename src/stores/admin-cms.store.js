@@ -3,6 +3,8 @@ import { defineStore } from 'pinia'
 import {
   adminArchiveTopic,
   adminCreateTopic,
+  adminDeleteTopic,
+  adminGetTopicDeleteInspection,
   adminListTopics,
   adminPublishTopic,
   adminUnarchiveTopic,
@@ -12,7 +14,9 @@ import {
 import {
   adminArchiveLesson,
   adminCreateLesson,
+  adminDeleteLesson,
   adminGetLessonContent,
+  adminGetLessonDeleteInspection,
   adminListLessons,
   adminPublishLesson,
   adminRecalculateLessonCounts,
@@ -50,6 +54,10 @@ function replaceById(items, nextItem) {
     : [nextItem, ...items]
 }
 
+function removeById(items, itemId) {
+  return items.filter((item) => item.id !== itemId)
+}
+
 function emptyLessonContent() {
   return {
     lesson: null,
@@ -68,6 +76,9 @@ export const useAdminCmsStore = defineStore('adminCms', {
     publishValidation: null,
     isLoading: false,
     isSaving: false,
+    isSavingContent: false,
+    contentError: '',
+    pendingContentKey: '',
     error: '',
   }),
 
@@ -79,6 +90,21 @@ export const useAdminCmsStore = defineStore('adminCms', {
   actions: {
     clearError() {
       this.error = ''
+    },
+
+    clearContentError() {
+      this.contentError = ''
+    },
+
+    beginContentMutation(key = '') {
+      this.isSavingContent = true
+      this.pendingContentKey = key
+      this.clearContentError()
+    },
+
+    finishContentMutation() {
+      this.isSavingContent = false
+      this.pendingContentKey = ''
     },
 
     clearCurrentLesson() {
@@ -120,15 +146,59 @@ export const useAdminCmsStore = defineStore('adminCms', {
     },
 
     async changeTopicStatus(topic, action) {
-      const handlers = {
-        publish: adminPublishTopic,
-        unpublish: adminUnpublishTopic,
-        archive: adminArchiveTopic,
-        unarchive: adminUnarchiveTopic,
+      this.isSaving = true
+      this.clearError()
+
+      try {
+        const handlers = {
+          publish: adminPublishTopic,
+          unpublish: adminUnpublishTopic,
+          archive: adminArchiveTopic,
+          unarchive: adminUnarchiveTopic,
+        }
+        const handler = handlers[action]
+        if (!handler) throw new Error(`Unsupported topic action: ${action}`)
+
+        const nextTopic = await handler(topic.id)
+        this.topics = replaceById(this.topics, nextTopic)
+        return nextTopic
+      } catch (error) {
+        this.error = error.message
+        throw error
+      } finally {
+        this.isSaving = false
       }
-      const nextTopic = await handlers[action](topic.id)
-      this.topics = replaceById(this.topics, nextTopic)
-      return nextTopic
+    },
+
+    async inspectTopicDelete(topicId) {
+      this.clearError()
+      try {
+        return await adminGetTopicDeleteInspection(topicId)
+      } catch (error) {
+        this.error = error.message
+        throw error
+      }
+    },
+
+    /**
+     * FIX P0 - immediate list consistency:
+     * Sau hard-delete thành công, loại topic khỏi Pinia ngay để table, pagination
+     * và bộ đếm trạng thái cập nhật mà không cần reload hoặc đọc Firestore lần nữa.
+     */
+    async deleteTopic(topicId) {
+      this.isSaving = true
+      this.clearError()
+
+      try {
+        const result = await adminDeleteTopic(topicId)
+        this.topics = removeById(this.topics, topicId)
+        return result
+      } catch (error) {
+        this.error = error.message
+        throw error
+      } finally {
+        this.isSaving = false
+      }
     },
 
     async fetchLessons(options) {
@@ -146,8 +216,8 @@ export const useAdminCmsStore = defineStore('adminCms', {
       }
     },
 
-    async fetchLessonContent(lessonId) {
-      this.isLoading = true
+    async fetchLessonContent(lessonId, { silent = false } = {}) {
+      if (!silent) this.isLoading = true
       this.clearError()
       this.publishValidation = null
 
@@ -158,7 +228,7 @@ export const useAdminCmsStore = defineStore('adminCms', {
         this.error = error.message
         throw error
       } finally {
-        this.isLoading = false
+        if (!silent) this.isLoading = false
       }
     },
 
@@ -185,18 +255,86 @@ export const useAdminCmsStore = defineStore('adminCms', {
     },
 
     async changeLessonStatus(lesson, action) {
-      const handlers = {
-        publish: adminPublishLesson,
-        unpublish: adminUnpublishLesson,
-        archive: adminArchiveLesson,
-        unarchive: adminUnarchiveLesson,
+      this.isSaving = true
+      this.clearError()
+
+      try {
+        const handlers = {
+          publish: adminPublishLesson,
+          unpublish: adminUnpublishLesson,
+          archive: adminArchiveLesson,
+          unarchive: adminUnarchiveLesson,
+        }
+        const handler = handlers[action]
+        if (!handler) throw new Error(`Unsupported lesson action: ${action}`)
+
+        const nextLesson = await handler(lesson.id)
+        this.lessons = replaceById(this.lessons, nextLesson)
+        if (this.currentLessonContent.lesson?.id === nextLesson.id) {
+          this.currentLessonContent = {
+            ...this.currentLessonContent,
+            lesson: nextLesson,
+          }
+        }
+        return nextLesson
+      } catch (error) {
+        this.error = error.message
+        throw error
+      } finally {
+        this.isSaving = false
       }
-      const nextLesson = await handlers[action](lesson.id)
-      this.lessons = replaceById(this.lessons, nextLesson)
-      if (this.currentLessonContent.lesson?.id === nextLesson.id) {
-        this.currentLessonContent = { ...this.currentLessonContent, lesson: nextLesson }
+    },
+
+    async inspectLessonDelete(lessonId) {
+      this.clearError()
+      try {
+        return await adminGetLessonDeleteInspection(lessonId)
+      } catch (error) {
+        this.error = error.message
+        throw error
       }
-      return nextLesson
+    },
+
+    /**
+     * FIX P0 - immediate list consistency:
+     * Xóa local state chỉ sau khi Firestore delete thành công. Nếu lesson đang mở
+     * trong editor, clearCurrentLesson() để không giữ stale document trong store.
+     */
+    async deleteLesson(lessonId) {
+      this.isSaving = true
+      this.clearError()
+
+      try {
+        const removedLesson = this.lessons.find((lesson) => lesson.id === lessonId) || null
+        const result = await adminDeleteLesson(lessonId)
+        this.lessons = removeById(this.lessons, lessonId)
+
+        const topicId = result.topicId || removedLesson?.topicId || null
+        if (topicId) {
+          this.topics = this.topics.map((topic) => {
+            if (topic.id !== topicId) return topic
+
+            const nextLessonCount = Number.isFinite(Number(result.topicLessonCount))
+              ? Number(result.topicLessonCount)
+              : Math.max(0, Number(topic.lessonCount || 0) - 1)
+
+            return {
+              ...topic,
+              lessonCount: nextLessonCount,
+            }
+          })
+        }
+
+        if (this.currentLessonContent.lesson?.id === lessonId) {
+          this.clearCurrentLesson()
+        }
+        return result
+      } catch (error) {
+        this.error = error.message
+        throw error
+      } finally {
+        this.isSaving = false
+      }
     },
 
     async validateCurrentLessonForPublish(lessonId) {
@@ -209,55 +347,131 @@ export const useAdminCmsStore = defineStore('adminCms', {
     },
 
     async saveVocabulary(lessonId, vocabId, payload) {
-      const item = vocabId
-        ? await adminUpdateVocabulary(lessonId, vocabId, payload)
-        : await adminCreateVocabulary(lessonId, payload)
-      await this.fetchLessonContent(lessonId)
-      return item
+      this.beginContentMutation(vocabId || 'new:vocabulary')
+
+      try {
+        const item = vocabId
+          ? await adminUpdateVocabulary(lessonId, vocabId, payload)
+          : await adminCreateVocabulary(lessonId, payload)
+        await this.fetchLessonContent(lessonId, { silent: true })
+        return item
+      } catch (error) {
+        this.contentError = error.message
+        throw error
+      } finally {
+        this.finishContentMutation()
+      }
     },
 
     async deleteVocabulary(lessonId, vocabId) {
-      await adminDeleteVocabulary(lessonId, vocabId)
-      await this.fetchLessonContent(lessonId)
+      this.beginContentMutation(vocabId)
+
+      try {
+        const result = await adminDeleteVocabulary(lessonId, vocabId)
+        await this.fetchLessonContent(lessonId, { silent: true })
+        return result
+      } catch (error) {
+        this.contentError = error.message
+        throw error
+      } finally {
+        this.finishContentMutation()
+      }
     },
 
     async saveSentencePattern(lessonId, patternId, payload) {
-      const item = patternId
-        ? await adminUpdateSentencePattern(lessonId, patternId, payload)
-        : await adminCreateSentencePattern(lessonId, payload)
-      await this.fetchLessonContent(lessonId)
-      return item
+      this.beginContentMutation(patternId || 'new:sentence-pattern')
+
+      try {
+        const item = patternId
+          ? await adminUpdateSentencePattern(lessonId, patternId, payload)
+          : await adminCreateSentencePattern(lessonId, payload)
+        await this.fetchLessonContent(lessonId, { silent: true })
+        return item
+      } catch (error) {
+        this.contentError = error.message
+        throw error
+      } finally {
+        this.finishContentMutation()
+      }
     },
 
     async deleteSentencePattern(lessonId, patternId) {
-      await adminDeleteSentencePattern(lessonId, patternId)
-      await this.fetchLessonContent(lessonId)
+      this.beginContentMutation(patternId)
+
+      try {
+        const result = await adminDeleteSentencePattern(lessonId, patternId)
+        await this.fetchLessonContent(lessonId, { silent: true })
+        return result
+      } catch (error) {
+        this.contentError = error.message
+        throw error
+      } finally {
+        this.finishContentMutation()
+      }
     },
 
     async saveDialogue(lessonId, dialogueId, payload) {
-      const item = dialogueId
-        ? await adminUpdateDialogue(lessonId, dialogueId, payload)
-        : await adminCreateDialogue(lessonId, payload)
-      await this.fetchLessonContent(lessonId)
-      return item
+      this.beginContentMutation(dialogueId || 'new:dialogue')
+
+      try {
+        const item = dialogueId
+          ? await adminUpdateDialogue(lessonId, dialogueId, payload)
+          : await adminCreateDialogue(lessonId, payload)
+        await this.fetchLessonContent(lessonId, { silent: true })
+        return item
+      } catch (error) {
+        this.contentError = error.message
+        throw error
+      } finally {
+        this.finishContentMutation()
+      }
     },
 
     async deleteDialogue(lessonId, dialogueId) {
-      await adminDeleteDialogue(lessonId, dialogueId)
-      await this.fetchLessonContent(lessonId)
+      this.beginContentMutation(dialogueId)
+
+      try {
+        const result = await adminDeleteDialogue(lessonId, dialogueId)
+        await this.fetchLessonContent(lessonId, { silent: true })
+        return result
+      } catch (error) {
+        this.contentError = error.message
+        throw error
+      } finally {
+        this.finishContentMutation()
+      }
     },
 
     async savePracticeQuestion(lessonId, questionId, payload) {
-      const item = questionId
-        ? await adminUpdatePracticeQuestion(lessonId, questionId, payload)
-        : await adminCreatePracticeQuestion(lessonId, payload)
-      await this.fetchLessonContent(lessonId)
-      return item
+      this.beginContentMutation(questionId || 'new:practice-question')
+
+      try {
+        const item = questionId
+          ? await adminUpdatePracticeQuestion(lessonId, questionId, payload)
+          : await adminCreatePracticeQuestion(lessonId, payload)
+        await this.fetchLessonContent(lessonId, { silent: true })
+        return item
+      } catch (error) {
+        this.contentError = error.message
+        throw error
+      } finally {
+        this.finishContentMutation()
+      }
     },
 
     async deletePracticeQuestion(lessonId, questionId) {
-      await adminDeletePracticeQuestion(lessonId, questionId)
-      await this.fetchLessonContent(lessonId)
+      this.beginContentMutation(questionId)
+
+      try {
+        const result = await adminDeletePracticeQuestion(lessonId, questionId)
+        await this.fetchLessonContent(lessonId, { silent: true })
+        return result
+      } catch (error) {
+        this.contentError = error.message
+        throw error
+      } finally {
+        this.finishContentMutation()
+      }
     },
   },
 })

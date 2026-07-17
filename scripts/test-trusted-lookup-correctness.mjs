@@ -12,5 +12,17 @@ for (const message of cases) {
 }
 const tea = await askHanyuPanda({ message: 'tr\u00e0', adapter })
 assert.equal(tea.data.vocabulary.hanzi, '\u8336')
+for (const [message, hanzi, meaningVi] of [
+  ['hôm kia', '前天', 'hôm kia'],
+  ['前天', '前天', 'hôm kia'],
+  ['trời mưa', '下雨', 'trời mưa'],
+  ['下雨', '下雨', 'trời mưa'],
+]) {
+  const answer = await askHanyuPanda({ message, adapter })
+  assert.equal(answer.status, 'success', message)
+  assert.equal(answer.source, 'bundled_knowledge', message)
+  assert.equal(answer.data?.vocabulary?.hanzi, hanzi, message)
+  assert.equal(answer.data?.vocabulary?.meaningVi, meaningVi, message)
+}
 assert.equal(calls, 0)
 console.log('PASS test:trusted-lookup-correctness')

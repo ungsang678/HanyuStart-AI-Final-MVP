@@ -4,11 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "check": "wrangler deploy --dry-run"
+    "dev": "wrangler dev --env development",
+    "deploy": "wrangler deploy --env=\"\"",
+    "check": "wrangler deploy --dry-run --env=\"\""
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "jose": "^6.2.3"
   }
 }

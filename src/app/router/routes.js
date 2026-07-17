@@ -7,6 +7,7 @@ import UnauthorizedView from '../../views/public/UnauthorizedView.vue'
 import NotFoundView from '../../views/public/NotFoundView.vue'
 
 import LoginView from '../../views/auth/LoginView.vue'
+import AuthActionView from '../../views/auth/AuthActionView.vue'
 import ForgotPasswordView from '../../views/auth/ForgotPasswordView.vue'
 import RegisterView from '../../views/auth/RegisterView.vue'
 import ResetPasswordView from '../../views/auth/ResetPasswordView.vue'
@@ -62,6 +63,11 @@ export const routes = [
         name: 'forgot-password',
         component: ForgotPasswordView,
         meta: { guestOnly: true },
+      },
+      {
+        path: 'auth/action',
+        name: 'auth-action',
+        component: AuthActionView,
       },
       {
         path: 'reset-password',

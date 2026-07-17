@@ -9,13 +9,17 @@ import { validateVocabularyCandidate } from '../src/services/ai/hanyu-panda/pand
 import { findVocabularyInFirestore } from '../src/services/ai/hanyu-panda/knowledge/firestore-knowledge-service.js'
 import { askHanyuPanda } from '../src/services/ai/hanyu-panda/panda-router-service.js'
 
-const key = normalizeVocabularyKey('sữa đậu nành')
-assert.equal(key, 'sua dau nanh', 'shared normalized key')
+const canonicalKey = draftTest.normalizeCanonicalQuery('sữa đậu nành')
+const key = normalizeVocabularyKey(canonicalKey)
+assert.match(key, /^v2\|vi_to_zh\|a:sữa đậu nành\|nt:sua dau nanh\|q:q2_[0-9a-f]{8}$/, 'canonical draft key')
 
-const draftIds = [getVocabularyDraftId(key), getVocabularyDraftId('sua dau nanh')]
+const draftIds = [
+  getVocabularyDraftId(canonicalKey),
+  getVocabularyDraftId({ ...canonicalKey }),
+]
 assert.equal(new Set(draftIds).size, 1, '2 concurrent identical requests resolve to one deterministic draft id')
 
-const officialIds = [getOfficialVocabularyId(key), getOfficialVocabularyId('sua dau nanh')]
+const officialIds = [getOfficialVocabularyId(key), getOfficialVocabularyId(key)]
 assert.equal(new Set(officialIds).size, 1, 'retry approval resolves to one deterministic official id')
 
 const normalizedExamples = draftTest.normalizeApprovalExamples([

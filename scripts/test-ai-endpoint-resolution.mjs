@@ -24,10 +24,32 @@ for (const path of ['/vocabulary', '/health', '/translate']) {
   assert.equal(result.error, 'ai_proxy_url_must_be_origin')
 }
 
+assert.deepEqual(
+  resolvePandaWorkerOrigin('http://localhost:8787', { isProduction: false }),
+  { ok: true, origin: 'http://localhost:8787' },
+  'HTTP is allowed for localhost in development',
+)
+assert.deepEqual(
+  resolvePandaWorkerOrigin('http://127.0.0.1:8787', { isProduction: false }),
+  { ok: true, origin: 'http://127.0.0.1:8787' },
+  'HTTP is allowed for the IPv4 loopback address in development',
+)
 assert.equal(
-  resolvePandaWorkerOrigin('http://localhost:5173').error,
+  resolvePandaWorkerOrigin('http://192.168.1.10:8787', { isProduction: false }).error,
   'ai_proxy_url_requires_https',
-  'non-HTTPS URLs are rejected',
+  'HTTP is rejected for non-loopback hosts in development',
+)
+assert.equal(
+  resolvePandaWorkerOrigin('http://hanyu-panda-ai-proxy.hanyustart.workers.dev', {
+    isProduction: true,
+  }).error,
+  'ai_proxy_url_requires_https',
+  'HTTP is rejected for remote production hosts',
+)
+assert.equal(
+  resolvePandaWorkerOrigin('http://127.0.0.1:8787', { isProduction: true }).error,
+  'ai_proxy_url_localhost_in_production',
+  'loopback HTTP is rejected in production',
 )
 assert.equal(
   resolvePandaWorkerOrigin('https://localhost:5173', { isProduction: true }).error,

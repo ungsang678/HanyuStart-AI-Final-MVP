@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 import { computed, onMounted, ref } from 'vue'
 import { Bot, Sparkles } from 'lucide-vue-next'
 
@@ -69,6 +69,17 @@ const reviewRecommendation = computed(() => {
   if (reviewDueCount.value) return `Bạn nên ôn lại ${continueLesson.value?.titleVi || 'bài đang học'} vì có ${reviewDueCount.value} câu cần củng cố.`
   if (latestQuiz.value && latestQuiz.value.score < 70) return `Hãy xem lại ${latestQuiz.value.lessonTitle || 'bài học gần nhất'} trước khi làm lại Quiz.`
   return continueLesson.value ? `Tiếp tục ${continueLesson.value.titleVi} để giữ nhịp học.` : 'Chọn một bài học để bắt đầu hành trình của bạn.'
+})
+
+const studyTipBadgeLabel = computed(() => {
+  if (studyTipLoading.value) return 'Đang phân tích tiến độ'
+  if (studyTip.value?.telemetry?.externalAiUsed && studyTip.value?.telemetry?.status === 'success') {
+    return 'AI cá nhân hóa'
+  }
+  if (studyTip.value?.fallbackUsed || studyTip.value?.telemetry?.status === 'fallback') {
+    return 'Panda Coach an toàn'
+  }
+  return 'Theo tiến độ của bạn'
 })
 
 const studyTipRoute = computed(() => {
@@ -263,11 +274,15 @@ onMounted(loadHomeData)
         :data-cache-hit="studyTip?.cacheHit ? 'true' : 'false'"
       >
         <div class="learner-section__head">
-          <h2>Mẹo học hôm nay</h2>
-          <AppBadge variant="neutral">Theo tiến độ của bạn</AppBadge>
+          <h2>{{ studyTip?.data?.title || 'Gợi ý của Hanyu Panda' }}</h2>
+          <AppBadge variant="neutral">{{ studyTipBadgeLabel }}</AppBadge>
         </div>
         <p v-if="studyTipLoading" role="status" aria-live="polite">Đang chuẩn bị gợi ý học phù hợp…</p>
         <article v-else-if="studyTip?.data" class="daily-study-tip__card">
+          <span class="daily-study-tip__coach-label">
+            <Sparkles :size="16" aria-hidden="true" />
+            Panda Coach
+          </span>
           <strong>{{ studyTip.data.tipVi }}</strong>
           <p>{{ studyTip.data.reasonVi }}</p>
           <AppButton :to="studyTipRoute" variant="secondary">
@@ -280,6 +295,17 @@ onMounted(loadHomeData)
 </template>
 
 <style scoped>
+
+.daily-study-tip__coach-label {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 6px;
+  color: #1e63b6;
+  font-size: 0.78rem;
+  font-weight: 850;
+  letter-spacing: 0.02em;
+}
 .daily-study-tip__card {
   display: grid;
   gap: 10px;

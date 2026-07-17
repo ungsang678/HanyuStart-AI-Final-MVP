@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "hanyustart-ai",
+    "production": "hanyustart-ai"
+  }
+}

@@ -16,35 +16,58 @@ import {
 
 import { USER_ROLES } from '../../constants/roles.js'
 import { firestoreDb } from '../firebase/firebase-app.js'
-import { getUserProfile } from '../firestore/user-service.js'
 import { COLLECTIONS } from '../firestore/firestore-paths.js'
 import { AI_TUTOR_ACTIONS } from './prompt-builder.js'
 import {
+  getPandaRuntimeEnvironment,
+} from './hanyu-panda/panda-contract.js'
+import {
+  getPandaAnalyticsDateKey,
+  getPandaAnalyticsDayStart,
+  shiftPandaAnalyticsDays,
+} from './hanyu-panda/panda-analytics-time.js'
+import {
+  getPandaDailyUsageDocumentId,
+} from './hanyu-panda/logging/panda-usage-service.js'
+import {
   PANDA_MONITORING_TIME_SCOPES,
+  PANDA_MONITORING_ENVIRONMENTS,
   createAdminPandaMonitoringSummary,
+  resolvePandaMonitoringTimeScope,
 } from './hanyu-panda/admin-panda-monitoring-service.js'
 
 export const DEFAULT_AI_DAILY_LIMIT = 4
 export const ADMIN_AI_DAILY_LIMIT = 100
 
+export function getPandaAnalyticsEnvironment() {
+  return getPandaRuntimeEnvironment()
+}
+
 function getTodayDate() {
-  const now = new Date()
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  return getPandaAnalyticsDayStart() || new Date()
 }
 
 export function getAiUsageDateKey(date = new Date()) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
+  return getPandaAnalyticsDateKey(date)
 }
 
 function getTomorrowResetAt(date = new Date()) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
+  const start = getPandaAnalyticsDayStart(date) || new Date(date)
+  return shiftPandaAnalyticsDays(start, 1) || new Date(start.getTime() + 86400000)
 }
 
-function getUserAiDailyUsageRef(uid, dateKey = getAiUsageDateKey()) {
-  return doc(firestoreDb, COLLECTIONS.USERS, uid, COLLECTIONS.AI_DAILY_USAGE, dateKey)
+function getUserAiDailyUsageRef(
+  uid,
+  dateKey = getAiUsageDateKey(),
+  environment = getPandaAnalyticsEnvironment(),
+) {
+  return doc(
+    firestoreDb,
+    COLLECTIONS.USERS,
+    uid,
+    COLLECTIONS.AI_DAILY_USAGE,
+    getPandaDailyUsageDocumentId(environment, dateKey),
+  )
 }
 
 function getUserAiUsageLogsCollectionRef(uid) {
@@ -123,8 +146,7 @@ function trimPreview(value, maxLength) {
 }
 
 const ADMIN_AI_USAGE_QUERY_DESCRIPTIONS = {
-  aiUsageLogs: 'collectionGroup(aiUsageLogs) orderBy(createdAt desc)',
-  aiDailyUsage: 'collectionGroup(aiDailyUsage) where(dateKey == today)',
+  aiUsageLogs: 'collectionGroup(aiUsageLogs) lọc engine/environment/time scope',
   aiVocabularyDrafts: 'collection(aiVocabularyDrafts) orderBy(updatedAt desc)',
   knowledgeGaps: 'collection(knowledgeGaps) orderBy(lastSeenAt desc)',
 }
@@ -178,7 +200,8 @@ export async function getTodayAiUsage(uid, options = {}) {
 
   const dateKey = options.dateKey || getAiUsageDateKey()
   const limit = options.limit || DEFAULT_AI_DAILY_LIMIT
-  const snapshot = await getDoc(getUserAiDailyUsageRef(uid, dateKey))
+  const environment = options.environment || getPandaAnalyticsEnvironment()
+  const snapshot = await getDoc(getUserAiDailyUsageRef(uid, dateKey, environment))
   const usage = normalizeUsageSnapshot(snapshot, dateKey, limit)
 
   return {
@@ -200,7 +223,8 @@ export async function incrementAiUsage({ uid, action, limit = DEFAULT_AI_DAILY_L
   if (!uid) throw Object.assign(new Error('Missing AI usage owner.'), { code: 'AI_USAGE_MISSING_UID' })
 
   const dateKey = getAiUsageDateKey()
-  const usageRef = getUserAiDailyUsageRef(uid, dateKey)
+  const environment = getPandaAnalyticsEnvironment()
+  const usageRef = getUserAiDailyUsageRef(uid, dateKey, environment)
   const resetAt = Timestamp.fromDate(getTomorrowResetAt())
   const createdAtDate = getTodayDate()
 
@@ -219,6 +243,8 @@ export async function incrementAiUsage({ uid, action, limit = DEFAULT_AI_DAILY_L
     const nextData = {
       uid,
       dateKey,
+      environment,
+      engine: 'hanyu_panda',
       usedCount: usedCount + 1,
       limit: resolvedLimit,
       resetAt,
@@ -236,7 +262,7 @@ export async function incrementAiUsage({ uid, action, limit = DEFAULT_AI_DAILY_L
     }
 
     return {
-      id: dateKey,
+      id: getPandaDailyUsageDocumentId(environment, dateKey),
       ...nextData,
       remaining: Math.max(resolvedLimit - usedCount - 1, 0),
       resetAt: getTomorrowResetAt().toISOString(),
@@ -289,46 +315,29 @@ export async function getRecentAiUsageLogs(uid, limitCount = 20) {
   return snapshot.docs.map(normalizeLogSnapshot)
 }
 
-async function attachUserSummaries(logs) {
-  const uniqueUids = [...new Set(logs.map((log) => log.uid).filter(Boolean))]
-  const profileEntries = await Promise.all(
-    uniqueUids.map(async (uid) => {
-      try {
-        const profile = await getUserProfile(uid)
-        return [uid, profile]
-      } catch {
-        return [uid, null]
-      }
-    }),
-  )
-  const profilesByUid = Object.fromEntries(profileEntries)
-
-  return logs.map((log) => {
-    const profile = profilesByUid[log.uid]
-    return {
-      ...log,
-      userName: profile?.fullName || log.uid,
-      userEmail: profile?.email || '',
-    }
-  })
-}
-
 export async function getAdminAiUsageSummary(options = {}) {
-  const dateKey = options.dateKey || getAiUsageDateKey()
-  const limitCount = options.limitCount || 1000
-  const metricEnvironment = options.environment || 'production'
+  const requestedLimit = Number(options.limitCount || 500)
+  const limitCount = Math.min(Math.max(Number.isFinite(requestedLimit) ? requestedLimit : 500, 1), 1000)
+  const metricEnvironment = options.environment || getPandaAnalyticsEnvironment()
   const metricEngine = options.engine || 'hanyu_panda'
   const timeScope = options.timeScope || PANDA_MONITORING_TIME_SCOPES.TODAY
+  const now = options.now || new Date()
+  const resolvedScope = resolvePandaMonitoringTimeScope(timeScope, now)
+  const logConstraints = [
+    where('product', '==', 'hanyu_panda'),
+  ]
+
+  if (metricEnvironment !== PANDA_MONITORING_ENVIRONMENTS.ALL) {
+    logConstraints.push(where('environment', '==', metricEnvironment))
+  }
+  if (resolvedScope.start) {
+    logConstraints.push(where('createdAt', '>=', Timestamp.fromDate(resolvedScope.start)))
+  }
+  logConstraints.push(orderBy('createdAt', 'desc'), limitQuery(limitCount + 1))
 
   const logsQuery = query(
     collectionGroup(firestoreDb, COLLECTIONS.AI_USAGE_LOGS),
-    orderBy('createdAt', 'desc'),
-    limitQuery(limitCount),
-  )
-  const usageQuery = query(
-    collectionGroup(firestoreDb, COLLECTIONS.AI_DAILY_USAGE),
-    where('dateKey', '==', dateKey),
-    limitQuery(500),
+    ...logConstraints,
   )
   const draftsQuery = query(
     collection(firestoreDb, COLLECTIONS.AI_VOCABULARY_DRAFTS),
@@ -341,16 +350,14 @@ export async function getAdminAiUsageSummary(options = {}) {
     limitQuery(500),
   )
 
-  const [logsResult, usageResult, draftsResult, gapsResult] = await Promise.allSettled([
+  const [logsResult, draftsResult, gapsResult] = await Promise.allSettled([
     getDocs(logsQuery),
-    getDocs(usageQuery),
     getDocs(draftsQuery),
     getDocs(gapsQuery),
   ])
 
   const failures = [
     logsResult.status === 'rejected' ? { source: 'aiUsageLogs', error: logsResult.reason } : null,
-    usageResult.status === 'rejected' ? { source: 'aiDailyUsage', error: usageResult.reason } : null,
     draftsResult.status === 'rejected' ? { source: 'aiVocabularyDrafts', error: draftsResult.reason } : null,
     gapsResult.status === 'rejected' ? { source: 'knowledgeGaps', error: gapsResult.reason } : null,
   ].filter(Boolean)
@@ -359,20 +366,45 @@ export async function getAdminAiUsageSummary(options = {}) {
     throw createAdminAiUsageQueryError(failures)
   }
 
-  const allLogs = await attachUserSummaries(logsResult.value.docs.map(normalizeLogSnapshot))
-  const usageDocs = usageResult.value.docs.map((snapshot) => normalizeUsageSnapshot(snapshot, dateKey))
+  const logDocs = logsResult.value.docs
+  const truncated = logDocs.length > limitCount
+  const allLogs = logDocs.slice(0, limitCount).map(normalizeLogSnapshot)
   const drafts = draftsResult.value.docs.map(normalizeGenericDocSnapshot)
   const knowledgeGaps = gapsResult.value.docs.map(normalizeGenericDocSnapshot)
 
-  return createAdminPandaMonitoringSummary({
+  const summary = createAdminPandaMonitoringSummary({
     logs: allLogs,
-    dailyUsage: usageDocs,
+    dailyUsage: [],
     drafts,
     knowledgeGaps,
     environment: metricEnvironment,
     engine: metricEngine,
     timeScope,
-    now: options.now || new Date(),
+    now,
+  })
+
+  return {
+    ...summary,
+    truncated,
+    queryLimit: limitCount,
+  }
+}
+
+export function getHanyuPandaTodaySummary(options = {}) {
+  return getAdminAiUsageSummary({
+    ...options,
+    environment: options.environment || getPandaAnalyticsEnvironment(),
+    engine: 'hanyu_panda',
+    timeScope: PANDA_MONITORING_TIME_SCOPES.TODAY,
+  })
+}
+
+export function getHanyuPandaSevenDaySummary(options = {}) {
+  return getAdminAiUsageSummary({
+    ...options,
+    environment: options.environment || getPandaAnalyticsEnvironment(),
+    engine: 'hanyu_panda',
+    timeScope: PANDA_MONITORING_TIME_SCOPES.SEVEN_DAYS,
   })
 }
 export function normalizeAiUsageError(error) {

@@ -14,6 +14,20 @@ const sourceLabels = {
   none: 'Không tìm thấy dữ liệu phù hợp',
 }
 
+const wordTypeLabels = Object.freeze({
+  noun: 'Danh từ',
+  verb: 'Động từ',
+  adjective: 'Tính từ',
+  adverb: 'Trạng từ',
+  phrase: 'Cụm từ',
+  other: 'Khác',
+})
+
+const learnerSafeValidationStatuses = new Set([
+  'valid',
+  'not_applicable',
+])
+
 const findCard = (label) => (props.answer.cards || []).find((card) => card.label === label)?.value || ''
 const vocabulary = computed(() => props.answer.data?.vocabulary || props.answer.data?.draft || {})
 const grammar = computed(() => props.answer.data?.grammarPattern || {})
@@ -29,19 +43,61 @@ const examples = computed(() => props.answer.examples || vocabulary.value.exampl
 const originalText = computed(() => findCard('Câu gốc') || props.answer.data?.sourceText || '')
 const translatedText = computed(() => findCard('Bản dịch') || props.answer.data?.translated || props.answer.naturalChinese || props.answer.directAnswer || '')
 const grammarStructure = computed(() => grammar.value.structure || grammar.value.pattern || findCard('Mẫu câu'))
+const wordTypeLabel = computed(() => {
+  const value = String(
+    vocabulary.value.wordType
+    || vocabulary.value.partOfSpeech
+    || 'other',
+  ).trim()
+  const normalized = value.toLowerCase()
+
+  return wordTypeLabels[normalized]
+    || Object.values(wordTypeLabels).find((label) => label === value)
+    || wordTypeLabels.other
+})
+const learnerValid = computed(() => {
+  const validationStatus = props.answer.validation?.status
+
+  return Boolean(
+    props.answer.ok
+    && !props.answer.clarificationRequired
+    && !props.answer.clarification
+    && ![
+      'rejected',
+      'timeout',
+      'rate_limited',
+      'offline',
+      'error',
+    ].includes(props.answer.status)
+    && (
+      !validationStatus
+      || learnerSafeValidationStatuses.has(validationStatus)
+    ),
+  )
+})
+const canUseTts = computed(() => Boolean(
+  learnerValid.value
+  && hanzi.value
+  && typeof globalThis.speechSynthesis?.speak === 'function'
+  && typeof globalThis.SpeechSynthesisUtterance === 'function',
+))
 
 function pronounce() {
   const text = hanzi.value
-  if (!text || !('speechSynthesis' in globalThis)) return
+  if (!canUseTts.value) return
   globalThis.speechSynthesis.cancel()
-  const utterance = new SpeechSynthesisUtterance(text)
+  const utterance = new globalThis.SpeechSynthesisUtterance(text)
   utterance.lang = 'zh-CN'
   globalThis.speechSynthesis.speak(utterance)
 }
 </script>
 
 <template>
-  <article class="panda-result-card" :class="`panda-result-card--${answer.status}`">
+  <article
+    class="panda-result-card"
+    :class="`panda-result-card--${answer.status}`"
+    data-testid="panda-result"
+  >
     <header class="panda-result-card__header">
       <div>
         <p class="panda-result-card__eyebrow">Kết quả tra cứu</p>
@@ -59,12 +115,12 @@ function pronounce() {
         <strong>{{ hanzi || answer.title }}</strong>
         <div>
           <span>{{ pinyin }}</span>
-          <button v-if="hanzi" type="button" aria-label="Phát âm tiếng Trung" @click="pronounce"><Volume2 :size="18" aria-hidden="true" /></button>
+          <button v-if="canUseTts" type="button" aria-label="Phát âm tiếng Trung" data-testid="panda-tts" @click="pronounce"><Volume2 :size="18" aria-hidden="true" /></button>
         </div>
       </div>
       <div class="panda-result-card__details">
         <p><span>Nghĩa</span><strong>{{ meaning || answer.answer }}</strong></p>
-        <p><span>Từ loại</span><strong>{{ vocabulary.wordType || vocabulary.partOfSpeech || 'Chưa phân loại' }}</strong></p>
+        <p><span>Từ loại</span><strong>{{ wordTypeLabel }}</strong></p>
       </div>
     </section>
 

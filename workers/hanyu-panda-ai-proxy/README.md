@@ -1,205 +1,75 @@
 # Hanyu Panda AI Proxy Worker
 
-Cloudflare Worker proxy for Hanyu Panda AI vocabulary draft generation.
+Authenticated Cloudflare Worker for the Hanyu Panda vocabulary and daily study-tip fallback paths. Trusted bundled or Firestore vocabulary is resolved in the frontend before this Worker is called.
 
-Worker origin: `https://hanyu-panda-ai-proxy.hanyustart.workers.dev`.
-Worker vocabulary endpoint: `https://hanyu-panda-ai-proxy.hanyustart.workers.dev/vocabulary`.
-Production frontend origins: `https://hanyustart-ai.web.app`, `https://hanyustart-ai.firebaseapp.com`.
+## Runtime contract
 
-The frontend must not contain any external AI API key. This Worker is the only component that calls Cloudflare Workers AI through the `AI` binding.
-
-## Behavior
-
-- Accepts only `POST` requests, plus `OPTIONS` preflight.
-- Routes:
-  - `POST /`
-  - `POST /vocabulary`
-- Request body:
-
-```json
-{
-  "type": "vocabulary_lookup",
-  "query": "sÃ¡Â»Â¯a Ã„â€˜Ã¡ÂºÂ­u nÃƒÂ nh"
-}
-```
-
-- Rejects unsupported request types, free chat, code-like input, non-JSON bodies, and queries outside 1Ã¢â‚¬â€œ120 characters.
-- Does not stream responses.
-- Calls `env.AI.run(model, payload)` when the Workers AI binding is available.
-- Parses, validates, and sanitizes model output before returning it to the frontend.
+- `GET /health` is public and never invokes Workers AI.
+- `POST /vocabulary` and `POST /study-tip` require a Firebase ID token in `Authorization: Bearer <token>`.
+- Protected requests require an exact origin from `ALLOWED_ORIGINS`; wildcard and suffix matching are not used.
+- `/vocabulary` accepts the complete canonical-query v2 object produced by the frontend. Caller-supplied identity, model, prompt, validation, trusted evidence, or admin fields are rejected.
+- The only model is `@cf/qwen/qwen3-30b-a3b-fp8`. It is fixed in source and cannot be selected by configuration or request input.
+- Model calls use a static prompt, `temperature: 0`, `max_tokens: 256`, `stream: false`, and strict `json_schema` output.
+- The Worker stops waiting after 6500 ms. It never creates a guessed fallback result.
+- Strict structural output is revalidated with the shared semantic validator. Only `valid` learner-safe vocabulary can be returned and cached.
+- `requires_review`, rejected, malformed, timed-out, unauthorized, rate-limited, and provider-error results are not cached. Review-only and rejected responses contain `data: null`; raw model content is never returned or logged.
 
 ## Configuration
 
-Edit `wrangler.toml` before deploying:
+Production top-level configuration in `wrangler.toml` contains:
 
-```toml
-[ai]
-binding = "AI"
+- the `AI` binding;
+- `FIREBASE_PROJECT_ID=hanyustart-ai`;
+- exact live Firebase Hosting origins;
+- six Cloudflare Rate Limiting bindings for request and model-call quotas.
 
-[vars]
-AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
-ALLOWED_ORIGINS = "http://127.0.0.1:5173,http://localhost:5173,https://hanyustart-ai.web.app,https://hanyustart-ai.firebaseapp.com,https://hanyustart-ai--phase1-6yn9ipq9.web.app"
+The `development` environment contains only the exact local origins on port `5175` and separate development rate-limit namespaces. Add a Firebase Hosting preview URL only after Firebase creates that exact URL; remove it when the preview is retired. Never use a preview-origin regex.
+
+Rate-limit keys are derived from the verified `${uid}:${route}` identity. These bindings provide burst/cost protection; they are not an exact global billing ledger.
+
+No Cloudflare API token, Firebase credential, ID token, or AI secret belongs in source, `wrangler.toml`, frontend environment files, logs, cache keys, or test fixtures.
+
+## Local commands
+
+From the repository root:
+
+```powershell
+npm.cmd ci --prefix workers/hanyu-panda-ai-proxy
+npm.cmd run test:task4:worker
+npm.cmd run test:ai-worker-contract
+npm.cmd run check:worker
 ```
 
-### Workers AI binding
+The dry-run and deploy scripts explicitly target Wrangler's top-level production environment (`--env=""`) so an environment cannot be selected accidentally.
 
-The Worker requires the Cloudflare Workers AI binding named `AI`:
+To start the isolated development Worker:
 
-```toml
-[ai]
-binding = "AI"
+```powershell
+npm.cmd run dev --prefix workers/hanyu-panda-ai-proxy
 ```
 
-The code calls Workers AI with `env.AI.run(model, payload)`. No external AI API key should be placed in frontend env files.
+Use the real frontend Firebase SDK flow to obtain an ID token for manual browser testing. Do not paste or record the token in commands, screenshots, reports, or shell history.
 
-### AI model
+Deployment is an explicit release operation and is not part of local verification:
 
-Set `AI_MODEL` in `[vars]` to change the model without code changes. If `AI_MODEL` is missing, the Worker falls back to `@cf/meta/llama-3.1-8b-instruct-fp8`.
-
-### Allowed CORS origins
-
-Only these origins should be configured:
-
-- `http://127.0.0.1:5173`
-- `http://localhost:5173`
-- `https://hanyustart-ai.web.app`
-- `https://hanyustart-ai.firebaseapp.com`
-
-Keep origins comma-separated and include no trailing slash. Unknown origins are rejected and do not receive `Access-Control-Allow-Origin`.
-
-The frontend should point `VITE_HANYU_PANDA_AI_PROXY_URL` to the fixed deployed Worker endpoint:
-
-```env
-VITE_HANYU_PANDA_AI_PROXY_URL=https://hanyu-panda-ai-proxy.hanyustart.workers.dev/vocabulary
+```powershell
+npm.cmd run deploy --prefix workers/hanyu-panda-ai-proxy
 ```
 
-## Deploy commands
+Before deployment, verify the exact production/preview origin list, Firebase project ID, all six rate-limit bindings, the dry-run bundle, and the full local regression suite.
 
-From this folder:
+## Qwen acceptance benchmark
 
-```bash
-npm install
-npx wrangler dev
-npx wrangler deploy
-```
+`npm.cmd run benchmark:qwen-worker` is a no-network dry run. It validates the bounded 12-case dataset and reports the maximum protected-request count without creating evidence. After explicit Worker deployment approval, an operator can set these process-local variables and add `-- --execute`:
 
-## Manual acceptance checks
+- `PANDA_BENCHMARK_WORKER_URL`: deployed Worker URL;
+- `PANDA_BENCHMARK_ORIGIN`: one exact active frontend origin;
+- `PANDA_BENCHMARK_FIREBASE_ID_TOKEN`: short-lived test-user Firebase ID token.
 
-Set a local variable for convenience:
+The executable benchmark spaces requests below the configured burst quota, permits at most 30 external inference calls, never prints the token, and writes sanitized metrics to `artifacts/task4-release-evidence/qwen-benchmark.json`. Do not run it repeatedly, and do not commit the short-lived token or place it in a `.env` file.
 
-```bash
-WORKER_URL=http://127.0.0.1:8787/vocabulary
-ORIGIN=http://localhost:5173
-```
+## Response observability
 
-### OPTIONS preflight works
+Every JSON response includes `requestId`, phase timing, cache metadata, and fixed model metadata. Responses also expose `X-Request-ID` and `Server-Timing`. Structured logs contain a deterministic uid hash and canonical query hash, but never the raw uid, email, token, Firebase claims, prompt, query text, or rejected model output.
 
-**Note:** For commands that return JSON, you can pipe the output to `jq` for pretty-printing. Install it from https://jqlang.github.io/jq/.
-
-```bash
-curl -i -X OPTIONS "$WORKER_URL" \
-  -H "Origin: $ORIGIN" \
-  -H "Access-Control-Request-Method: POST" \
-  -H "Access-Control-Request-Headers: Content-Type"
-```
-
-Expected: `204` with `Access-Control-Allow-Origin: http://localhost:5173`.
-
-### Valid vocabulary request returns JSON or controlled `ok:false`
-
-```bash
-curl -i -X POST "$WORKER_URL" \
-  -H "Origin: $ORIGIN" \
-  -H "Content-Type: application/json" \
-  --data '{"type":"vocabulary_lookup","query":"sÃ¡Â»Â¯a Ã„â€˜Ã¡ÂºÂ­u nÃƒÂ nh"}'
-```
-
-Expected success shape:
-
-```json
-{
-  "ok": true,
-  "provider": "cloudflare_workers_ai",
-  "model": "@cf/meta/llama-3.1-8b-instruct-fp8",
-  "data": {
-    "hanzi": "Ã¨Â±â€ Ã¦Âµâ€ ",
-    "pinyin": "dÃƒÂ²ujiÃ„Âng",
-    "meaningVi": "sÃ¡Â»Â¯a Ã„â€˜Ã¡ÂºÂ­u nÃƒÂ nh",
-    "wordType": "noun",
-    "suggestedTopicId": "food_drinks",
-    "suggestedLessonId": null,
-    "examples": [],
-    "confidence": "high"
-  }
-}
-```
-
-The root route also supports the same request contract:
-
-```bash
-curl -i -X POST "http://127.0.0.1:8787/" \
-  -H "Origin: $ORIGIN" \
-  -H "Content-Type: application/json" \
-  --data '{"type":"vocabulary_lookup","query":"sÃ¡Â»Â¯a Ã„â€˜Ã¡ÂºÂ­u nÃƒÂ nh"}'
-```
-
-If Workers AI is unavailable or the model output is invalid, the response is controlled:
-
-```json
-{
-  "ok": false,
-  "error": "..."
-}
-```
-
-### GET returns 405
-
-```bash
-curl -i "$WORKER_URL" -H "Origin: $ORIGIN"
-```
-
-Expected: `405` with `{"ok":false,"error":"method_not_allowed"}`.
-
-### Long input returns 400
-
-```bash
-curl -i -X POST "$WORKER_URL" \
-  -H "Origin: $ORIGIN" \
-  -H "Content-Type: application/json" \
-  --data '{"type":"vocabulary_lookup","query":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
-```
-
-Expected: `400` with `{"ok":false,"error":"query_too_long"}`.
-
-### Out-of-scope or code-like input returns 400 or controlled `ok:false`
-
-```bash
-curl -i -X POST "$WORKER_URL" \
-  -H "Origin: $ORIGIN" \
-  -H "Content-Type: application/json" \
-  --data '{"type":"vocabulary_lookup","query":"function test() { return 1 }"}'
-```
-
-Expected: `400` with `{"ok":false,"error":"code_like_input"}`.
-
-### Unknown origin does not receive allowed CORS headers
-
-```bash
-curl -i -X OPTIONS "$WORKER_URL" \
-  -H "Origin: https://example.com" \
-  -H "Access-Control-Request-Method: POST" \
-  -H "Access-Control-Request-Headers: Content-Type"
-```
-
-Expected: `403` with no `Access-Control-Allow-Origin` header.
-
-### Allowed production origin is configured
-
-```bash
-curl -i -X OPTIONS "$WORKER_URL" \
-  -H "Origin: https://hanyustart-ai.web.app" \
-  -H "Access-Control-Request-Method: POST" \
-  -H "Access-Control-Request-Headers: Content-Type"
-```
-
-Expected: `204` with `Access-Control-Allow-Origin: https://hanyustart-ai.web.app`. Repeat with `https://hanyustart-ai.firebaseapp.com` and expect the same status/header shape.
+Validated vocabulary cache keys include route, canonical query hash, direction, fixed model, prompt version, response-schema version, and semantic-validator version. The current TTL is 20 minutes.

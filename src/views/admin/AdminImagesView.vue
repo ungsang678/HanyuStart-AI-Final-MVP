@@ -11,6 +11,7 @@ import AppButton from '../../components/ui/AppButton.vue'
 import AppModal from '../../components/ui/AppModal.vue'
 import { useClientPagination } from '../../composables/useClientPagination'
 import { useToast } from '../../composables/useToast'
+import { scanImageUsages } from '../../services/firestore/image-usage-service'
 import { useAuthStore } from '../../stores/auth.store'
 import { useImageLibraryStore } from '../../stores/image-library.store'
 import { useNotificationStore } from '../../stores/notification.store'
@@ -22,6 +23,9 @@ const toast = useToast()
 const searchValue = ref('')
 const statusFilter = ref('active')
 const pendingImage = ref(null)
+const pendingAction = ref('')
+const pendingUsages = ref([])
+const isCheckingUsages = ref(false)
 
 const filters = computed(() => [
   { value: 'active', label: 'Đang hoạt động', active: statusFilter.value === 'active' },
@@ -61,33 +65,116 @@ async function loadImages(status = statusFilter.value) {
   }
 }
 
-function requestArchiveToggle(image) {
-  pendingImage.value = image
+function clearPendingAction() {
+  pendingImage.value = null
+  pendingAction.value = ''
+  pendingUsages.value = []
+  isCheckingUsages.value = false
 }
 
-async function toggleArchive() {
-  if (!pendingImage.value) return
+function requestArchiveToggle(image) {
+  pendingImage.value = image
+  pendingAction.value = image.status === 'archived' ? 'restore' : 'archive'
+  pendingUsages.value = []
+}
+
+async function requestDelete(image) {
+  if (image.status !== 'archived') {
+    toast.error(
+      'Chưa thể xóa ảnh',
+      'Hãy lưu trữ ảnh trước khi xóa vĩnh viễn.',
+    )
+    return
+  }
+
+  pendingImage.value = image
+  pendingAction.value = 'delete'
+  pendingUsages.value = []
+  isCheckingUsages.value = true
 
   try {
-    if (pendingImage.value.status === 'archived') {
-      await imageLibraryStore.restoreImage(pendingImage.value.imageId)
-    } else {
-      await imageLibraryStore.archiveImage(pendingImage.value.imageId)
+    /**
+     * FIX SAFE IMAGE DELETE:
+     * Chỉ cho phép xóa khi không còn Firestore document nào tham chiếu ảnh.
+     * Việc scan chỉ chạy khi admin bấm Xóa, không ảnh hưởng hiệu năng tải list.
+     */
+    pendingUsages.value = await scanImageUsages(image.imageId)
+  } catch (error) {
+    toast.error(
+      'Không kiểm tra được nơi dùng ảnh',
+      error.message,
+    )
+    clearPendingAction()
+  } finally {
+    isCheckingUsages.value = false
+  }
+}
+
+const pendingModalTitle = computed(() => {
+  if (pendingAction.value === 'delete') return 'Xóa vĩnh viễn ảnh?'
+  if (pendingAction.value === 'restore') return 'Khôi phục ảnh?'
+  return 'Lưu trữ ảnh?'
+})
+
+const pendingModalDescription = computed(() => {
+  if (!pendingImage.value) return ''
+
+  if (pendingAction.value === 'delete') {
+    if (isCheckingUsages.value) return 'Đang kiểm tra các nội dung đang tham chiếu ảnh...'
+    if (pendingUsages.value.length > 0) {
+      return `Không thể xóa vì ảnh còn ${pendingUsages.value.length} nơi sử dụng. Hãy thay ảnh hoặc gỡ tham chiếu trước.`
     }
+    return `${pendingImage.value.title} sẽ bị xóa vĩnh viễn khỏi Realtime Database. Hành động này không thể hoàn tác.`
+  }
+
+  return `${pendingImage.value.title} vẫn có thể đọc nếu nội dung còn tham chiếu.`
+})
+
+const canConfirmPendingAction = computed(() => (
+  Boolean(pendingImage.value)
+  && !imageLibraryStore.isSaving
+  && !isCheckingUsages.value
+  && (pendingAction.value !== 'delete' || pendingUsages.value.length === 0)
+))
+
+async function confirmPendingAction() {
+  const image = pendingImage.value
+  const action = pendingAction.value
+  if (!image || !canConfirmPendingAction.value) return
+
+  try {
+    if (action === 'delete') {
+      await imageLibraryStore.deleteImage(image.imageId)
+      toast.success('Đã xóa ảnh vĩnh viễn', image.title)
+      clearPendingAction()
+      await loadImages(statusFilter.value)
+      return
+    }
+
+    if (action === 'restore') {
+      await imageLibraryStore.restoreImage(image.imageId)
+    } else {
+      await imageLibraryStore.archiveImage(image.imageId)
+    }
+
     await notificationStore.createLocalOrRemoteNotification({
       recipientUserId: authStore.profile?.uid,
       roleScope: 'admin',
-      type: pendingImage.value.status === 'archived' ? 'image_restored' : 'image_archived',
-      title: pendingImage.value.status === 'archived' ? 'Ảnh đã được khôi phục' : 'Ảnh đã được lưu trữ',
-      message: pendingImage.value.title,
-      targetRoute: `/admin/images/${pendingImage.value.imageId}`,
-      source: { module: 'image', entityType: 'image', entityId: pendingImage.value.imageId },
+      type: action === 'restore' ? 'image_restored' : 'image_archived',
+      title: action === 'restore' ? 'Ảnh đã được khôi phục' : 'Ảnh đã được lưu trữ',
+      message: image.title,
+      targetRoute: `/admin/images/${image.imageId}`,
+      source: { module: 'image', entityType: 'image', entityId: image.imageId },
     })
-    toast.success('Đã cập nhật ảnh', pendingImage.value.title)
-    pendingImage.value = null
+
+    toast.success('Đã cập nhật ảnh', image.title)
+    clearPendingAction()
     await loadImages(statusFilter.value)
   } catch (error) {
-    toast.error('Không cập nhật được ảnh', error.message)
+    toast.error(
+      action === 'delete' ? 'Không xóa được ảnh' : 'Không cập nhật được ảnh',
+      error.message,
+    )
   }
 }
 
@@ -133,6 +220,13 @@ onMounted(() => loadImages('active'))
           <button type="button" @click="requestArchiveToggle(image)">
             {{ image.status === 'archived' ? 'Khôi phục' : 'Lưu trữ' }}
           </button>
+          <button
+            v-if="image.status === 'archived'"
+            type="button"
+            @click="requestDelete(image)"
+          >
+            Xóa
+          </button>
         </div>
       </article>
     </div>
@@ -147,13 +241,27 @@ onMounted(() => loadImages('active'))
 
     <AppModal
       :open="Boolean(pendingImage)"
-      :title="pendingImage?.status === 'archived' ? 'Khôi phục ảnh?' : 'Lưu trữ ảnh?'"
-      :description="pendingImage ? `${pendingImage.title} vẫn có thể đọc nếu nội dung còn tham chiếu.` : ''"
-      @close="pendingImage = null"
+      :title="pendingModalTitle"
+      :description="pendingModalDescription"
+      @close="clearPendingAction"
     >
+      <p
+        v-if="pendingAction === 'delete' && pendingUsages.length > 0"
+        class="admin-action-note admin-action-note--error"
+        role="alert"
+      >
+        Ảnh vẫn đang được sử dụng. Mở mục “Nơi dùng” để xử lý các tham chiếu trước khi xóa.
+      </p>
+
       <template #footer>
-        <AppButton type="button" variant="secondary" @click="pendingImage = null">Hủy</AppButton>
-        <AppButton type="button" @click="toggleArchive">Xác nhận</AppButton>
+        <AppButton type="button" variant="secondary" @click="clearPendingAction">Hủy</AppButton>
+        <AppButton
+          type="button"
+          :disabled="!canConfirmPendingAction"
+          @click="confirmPendingAction"
+        >
+          {{ pendingAction === 'delete' ? 'Xóa vĩnh viễn' : 'Xác nhận' }}
+        </AppButton>
       </template>
     </AppModal>
   </section>

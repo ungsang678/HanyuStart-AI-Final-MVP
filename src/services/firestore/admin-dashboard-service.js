@@ -15,7 +15,11 @@ import {
   getDashboardSourceLabel,
 } from '../../constants/admin-labels'
 import { LEARNING_STATUSES } from '../../constants/learning'
-import { getAdminAiUsageSummary } from '../ai/ai-usage-service'
+import {
+  createDashboardActivityTrend7Days,
+  createTodayPandaUsageSummary,
+} from '../ai/hanyu-panda/panda-dashboard-trend'
+import { getHanyuPandaSevenDaySummary } from '../ai/ai-usage-service'
 import { firestoreDb } from '../firebase/firebase-app'
 import { listRuntimeImages } from '../rtdb/image-library-service'
 import { COLLECTIONS } from './firestore-paths'
@@ -40,13 +44,27 @@ const DEFAULT_CHARTS = {
 
 const EMPTY_AI_USAGE_SUMMARY = {
   totalToday: 0,
+  attemptedToday: 0,
+  successfulToday: 0,
+  rejectedToday: 0,
   failedToday: 0,
   activeUsersToday: 0,
   byAction: [],
   logs: [],
+  recentActivity: [],
+  productMetrics: {
+    requests: 0,
+    attempted: 0,
+    successful: 0,
+    rejected: 0,
+    failed: 0,
+    trusted: 0,
+    validAiOutputs: 0,
+    hardRejected: 0,
+    timeout: 0,
+    rateLimited: 0,
+  },
 }
-
-const DAY_IN_MS = 24 * 60 * 60 * 1000
 
 export function normalizeDashboardError(error, source = '') {
   const rawText = `${error?.code || ''} ${error?.message || ''}`.trim()
@@ -121,86 +139,6 @@ function toNumber(value) {
   return Number.isFinite(numberValue) && numberValue > 0 ? numberValue : 0
 }
 
-function toDate(value) {
-  if (!value) return null
-
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value
-  }
-
-  if (typeof value?.toDate === 'function') {
-    const date = value.toDate()
-    return Number.isNaN(date?.getTime?.()) ? null : date
-  }
-
-  if (typeof value === 'number') {
-    const date = new Date(value)
-    return Number.isNaN(date.getTime()) ? null : date
-  }
-
-  if (typeof value === 'string') {
-    const date = new Date(value)
-    return Number.isNaN(date.getTime()) ? null : date
-  }
-
-  if (typeof value === 'object' && typeof value.seconds === 'number') {
-    const date = new Date(value.seconds * 1000)
-    return Number.isNaN(date.getTime()) ? null : date
-  }
-
-  return null
-}
-
-function makeDateKey(date) {
-  if (!date) return ''
-
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-
-  return `${year}-${month}-${day}`
-}
-
-function formatTrendLabel(date) {
-  if (!date) return ''
-
-  const day = String(date.getDate()).padStart(2, '0')
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-
-  return `${day}/${month}`
-}
-
-function getLast7DayTrendTemplate() {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-
-  return Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(today.getTime() - (6 - index) * DAY_IN_MS)
-
-    return {
-      key: makeDateKey(date),
-      label: formatTrendLabel(date),
-      ai: 0,
-      quiz: 0,
-      progress: 0,
-    }
-  })
-}
-
-function incrementTrendValue(pointsByKey, value, field) {
-  const date = toDate(value)
-  if (!date) return
-
-  date.setHours(0, 0, 0, 0)
-
-  const key = makeDateKey(date)
-  const point = pointsByKey.get(key)
-
-  if (point) {
-    point[field] += 1
-  }
-}
-
 function formatPercent(part, total) {
   if (!total || total <= 0) return '0%'
   return `${Math.round((part / total) * 100)}%`
@@ -239,6 +177,19 @@ function bucketQuizAttemptScores(attemptRows) {
 }
 
 function normalizeAiUsageSummary(aiSummary = EMPTY_AI_USAGE_SUMMARY) {
+  const attemptedToday = Number(
+    aiSummary.attemptedToday
+    ?? aiSummary.productMetrics?.attempted
+    ?? aiSummary.productMetrics?.requests
+    ?? 0,
+  )
+  const successfulToday = Number(
+    aiSummary.successfulToday
+    ?? aiSummary.productMetrics?.successful
+    ?? aiSummary.totalToday
+    ?? 0,
+  )
+
   return {
     ...EMPTY_AI_USAGE_SUMMARY,
     ...aiSummary,
@@ -249,14 +200,24 @@ function normalizeAiUsageSummary(aiSummary = EMPTY_AI_USAGE_SUMMARY) {
       count: Number(item.count || item.value || 0),
     })),
     logs: aiSummary.logs || [],
+    recentActivity: aiSummary.recentActivity || [],
+    attemptedToday,
+    successfulToday,
+    // Backward-compatible field used by existing KPI components. It now means
+    // total Panda requests today, matching the monitoring page definition.
+    totalToday: attemptedToday,
   }
 }
 
 function createRecentActivities(aiSummary, images) {
-  const aiActivities = (aiSummary.logs || []).slice(0, 5).map((log) => ({
-    id: `ai-${log.id}`,
-    title: getAiActivityTitle(log.action, log.status, log.source),
-    meta: `${log.userName || log.userEmail || log.uid || 'Người dùng'} · ${formatAdminDateTimeMeta(log.createdAt)}`,
+  const canonicalActivity = Array.isArray(aiSummary.recentActivity)
+    && aiSummary.recentActivity.length
+    ? aiSummary.recentActivity
+    : (aiSummary.logs || [])
+  const aiActivities = canonicalActivity.slice(0, 5).map((log) => ({
+    id: `ai-${log.id || log.requestId}`,
+    title: log.label || getAiActivityTitle(log.action, log.status, log.source),
+    meta: `${log.user || log.userName || log.userEmail || log.uid || 'Người dùng'} · ${formatAdminDateTimeMeta(log.createdAt)}`,
     type: 'ai',
     status: log.status || 'success',
   }))
@@ -300,36 +261,6 @@ function createSystemHealth(errors) {
   }
 }
 
-function createActivityTrend7Days(aiSummary, quizAttemptRows, progressRows) {
-  const points = getLast7DayTrendTemplate()
-  const pointsByKey = new Map(points.map((point) => [point.key, point]))
-
-  ;(aiSummary.logs || []).forEach((log) => {
-    incrementTrendValue(pointsByKey, log.createdAt, 'ai')
-  })
-
-  ;(quizAttemptRows || []).forEach((attempt) => {
-    incrementTrendValue(
-      pointsByKey,
-      attempt.completedAt || attempt.createdAt,
-      'quiz',
-    )
-  })
-
-  ;(progressRows || []).forEach((progress) => {
-    incrementTrendValue(
-      pointsByKey,
-      progress.updatedAt ||
-        progress.lastStudiedAt ||
-        progress.lastQuizCompletedAt ||
-        progress.lastPracticedAt,
-      'progress',
-    )
-  })
-
-  return points
-}
-
 function createInsights({
   publishedLessons,
   draftLessons,
@@ -342,9 +273,16 @@ function createInsights({
   const totalLessons = publishedLessons + draftLessons + archivedLessons
   const highCompletionCount = progressRows.filter((item) => Number(item.progressPercent || 0) >= 75).length
   const goodQuizCount = quizAttemptRows.filter((item) => Number(item.score || 0) >= 80).length
-  const totalAiToday = toNumber(aiUsageStats.totalToday)
-  const failedAiToday = toNumber(aiUsageStats.failedToday)
-  const successfulAiToday = Math.max(totalAiToday - failedAiToday, 0)
+  const attemptedAiToday = toNumber(
+    aiUsageStats.productMetrics?.attempted
+    ?? aiUsageStats.productMetrics?.requests
+    ?? aiUsageStats.attemptedToday,
+  )
+  const successfulAiToday = toNumber(
+    aiUsageStats.productMetrics?.successful
+    ?? aiUsageStats.successfulToday
+    ?? aiUsageStats.totalToday,
+  )
 
   return [
     {
@@ -371,9 +309,9 @@ function createInsights({
     {
       key: 'aiSuccessRate',
       label: 'Hanyu Panda thành công',
-      value: formatPercent(successfulAiToday, totalAiToday),
-      detail: `${successfulAiToday}/${totalAiToday || 0} yêu cầu Hanyu Panda thành công hôm nay`,
-      status: totalAiToday > 0 ? 'success' : 'empty',
+      value: formatPercent(successfulAiToday, attemptedAiToday),
+      detail: `${successfulAiToday}/${attemptedAiToday || 0} yêu cầu Hanyu Panda thành công hôm nay`,
+      status: attemptedAiToday > 0 ? 'success' : 'empty',
     },
     {
       key: 'dataHealth',
@@ -430,7 +368,11 @@ export async function getAdminDashboardSummary() {
       return snapshot.docs.map((docSnap) => docSnap.data() || {})
     }, []),
 
-    safeRead('aiUsage', () => getAdminAiUsageSummary({ limitCount: 60 }), EMPTY_AI_USAGE_SUMMARY),
+    safeRead(
+      'aiUsage',
+      () => getHanyuPandaSevenDaySummary({ limitCount: 1000 }),
+      EMPTY_AI_USAGE_SUMMARY,
+    ),
 
     safeRead('runtimeImages', () => listRuntimeImages({ status: 'all' }), []),
   ])
@@ -440,7 +382,10 @@ export async function getAdminDashboardSummary() {
   const [publishedLessons, draftLessons, archivedLessons] = byKey.lessonStatuses.value
   const progressRows = Array.isArray(byKey.progress.value) ? byKey.progress.value : []
   const quizAttemptRows = Array.isArray(byKey.quizAttemptRows.value) ? byKey.quizAttemptRows.value : []
-  const aiUsageStats = normalizeAiUsageSummary(byKey.aiUsage.value)
+  const aiUsage7Days = normalizeAiUsageSummary(byKey.aiUsage.value)
+  const aiUsageStats = normalizeAiUsageSummary(
+    createTodayPandaUsageSummary(aiUsage7Days),
+  )
   const images = Array.isArray(byKey.runtimeImages.value) ? byKey.runtimeImages.value : []
   const errors = createErrorList(results)
   const lessonStatusStats = [
@@ -455,7 +400,11 @@ export async function getAdminDashboardSummary() {
     ? bucketQuizAttemptScores(quizAttemptRows)
     : cloneChartItems(DEFAULT_CHARTS.quizScoreStats)
   const systemHealth = createSystemHealth(errors)
-  const activityTrend7Days = createActivityTrend7Days(aiUsageStats, quizAttemptRows, progressRows)
+  const activityTrend7Days = createDashboardActivityTrend7Days({
+    pandaLogs: aiUsage7Days.logs,
+    quizAttempts: quizAttemptRows,
+    progressRows,
+  })
   const insights = createInsights({
     publishedLessons,
     draftLessons,
@@ -510,7 +459,7 @@ export async function getAdminDashboardSummary() {
         label: 'Yêu cầu Hanyu Panda hôm nay',
         value: aiUsageStats.totalToday,
         status: byKey.aiUsage.status,
-        detail: 'Tổng yêu cầu học tập qua Hanyu Panda hôm nay',
+        detail: 'Tổng yêu cầu Hanyu Panda trong ngày',
       },
       {
         key: 'runtimeImages',
@@ -527,8 +476,9 @@ export async function getAdminDashboardSummary() {
     completionStats,
     quizScoreStats,
     aiUsageStats,
+    aiUsage7Days,
     activityTrend7Days,
-    recentActivities: createRecentActivities(aiUsageStats, images),
+    recentActivities: createRecentActivities(aiUsage7Days, images),
     errors,
   }
 }

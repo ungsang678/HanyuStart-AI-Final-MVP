@@ -13,6 +13,7 @@ export const COLLECTIONS = {
   AI_DAILY_USAGE: 'aiDailyUsage',
   AI_USAGE_LOGS: 'aiUsageLogs',
   AI_VOCABULARY_DRAFTS: 'aiVocabularyDrafts',
+  OFFICIAL_VOCABULARY_SIGNATURES: 'officialVocabularySignatures',
 }
 
 export function getTopicPath(topicId) {
